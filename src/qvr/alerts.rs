@@ -1,0 +1,140 @@
+use super::*;
+use std::sync::atomic::Ordering;
+
+fn number(v: &Value) -> Option<i64> {
+    v.as_i64().or_else(|| v.as_str()?.parse().ok())
+}
+
+// QVR Pro 2.7 calls the collection "items", SDK 1.2 calls it "item".
+fn page(v: &Value, channels: &[String], offset: i64, begin: i64, end: i64) -> Result<Value> {
+    let code = number(&v["code"]);
+    trace!("Surveillance logs code={code:?}");
+    ensure!(
+        code == Some(200),
+        "QVR denied surveillance logs or could not read them."
+    );
+    let rows = v["items"]
+        .as_array()
+        .or_else(|| v["item"].as_array())
+        .context("No surveillance log list")?;
+    let entries:Vec<_>=rows.iter().filter_map(|row|{
+        let id=row["global_channel_id"].as_str()?;
+        let camera=channels.iter().find(|c|c.eq_ignore_ascii_case(id))?;
+        let stamp=number(&row["UTC_time"]).or_else(||number(&row["UTC_time_s"]))?;
+        if !(begin..=end).contains(&stamp) || number(&row["log_type"]).is_some_and(|t|t!=3) {return None}
+        let detail:String=row["content"].as_str().unwrap_or("Surveillance event").chars().take(400).collect();
+        Some(json!({"event":true,"id":camera,"start":stamp,"end":stamp+5000,"detail":detail,
+            "key":format!("{}:{}:{}",camera,stamp,row["log_id"]), "level":number(&row["level"]).unwrap_or(0)}))
+    }).collect();
+    let next = offset + rows.len() as i64;
+    let more = !rows.is_empty() && number(&v["totalItems"]).is_some_and(|total| next < total);
+    trace!("Surveillance logs matched={} more={more}", entries.len());
+    Ok(json!({"entries":entries,"next":next,"more":more}))
+}
+
+impl Qvr {
+    pub fn alerts(&self, m: &Value) -> Result<Value> {
+        let begin = m["begin"].as_i64().context("Missing day")?;
+        let end = m["end"].as_i64().context("Missing end")?;
+        let offset = m["offset"].as_i64().unwrap_or_default();
+        let data = self.pool.requests(Priority::Background, None).object(
+            "Surveillance logs",
+            self.get("logs/logs")?.query(&[
+                ("log_type", "3"),
+                ("global_channel_id", &self.channels.join(",")),
+                ("sort_field", "time"),
+                ("dir", "DESC"),
+                ("start_time", &begin.to_string()),
+                ("end_time", &end.to_string()),
+                ("start", &offset.to_string()),
+                ("max_results", "50"),
+            ]),
+        )?;
+        page(&data, &self.channels, offset, begin, end)
+    }
+
+    // Viewer-only users may have playback rights without access to the log.
+    // Probe the next alarm recording for one camera on explicit request.
+    pub fn alarm(&self, m: &Value) -> Result<Value> {
+        let id = m["id"].as_str().context("Choose a camera")?;
+        let start = m["begin"].as_i64().context("Missing start")?;
+        let end = m["end"].as_i64().context("Missing end")?;
+        let mut archive = self.recording(
+            id,
+            start,
+            end,
+            "1",
+            self.pool.requests(Priority::Background, None),
+        )?;
+        let entry = archive
+            .next()?
+            .filter(|f| f.stamp >= start - 10000 && f.stamp <= end)
+            .map(|f| {
+                json!({"id":id,"event":true,"detail":"Alarm recording","start":f.stamp,
+                "end":f.stamp+5000,"key":format!("alarm:{id}:{}",f.stamp)})
+            });
+        Ok(json!({"entries":entry.into_iter().collect::<Vec<_>>()}))
+    }
+
+    fn snapshot(&self, id: &str, t: i64, cancel: &AtomicBool) -> Result<Vec<u8>> {
+        let req = self
+            .get(&format!("camera/snapshot/{id}"))?
+            .query(&[("ver", "1.2.0"), ("image_ts", &t.to_string())])
+            .timeout(Duration::from_secs(5));
+        let (res, _permit) = self
+            .pool
+            .requests(Priority::Background, Some(cancel))
+            .response("Snapshot", req)?;
+        let mut data = Vec::new();
+        res.take(8 << 20).read_to_end(&mut data)?;
+        ensure!(data.starts_with(&[0xff, 0xd8]), "Snapshot unavailable");
+        Ok(data)
+    }
+
+    pub fn preview_delay(&self) -> Duration {
+        self.pool.preview_delay()
+    }
+
+    pub fn thumbnail(&self, token: i32, m: &Value, cancel: &AtomicBool) -> Result<()> {
+        ensure!(self.preview_delay().is_zero(), "Recorder busy");
+        let id = m["id"].as_str().context("Missing camera")?;
+        let t = m["stamp"].as_i64().context("Missing timestamp")?;
+        ensure!(self.channels.iter().any(|c| c == id), "Unknown camera");
+        if !*crate::demo::ENABLED && !self.snapshot_denied.load(Ordering::Relaxed) {
+            if let Ok(jpg) = self.snapshot(id, t, cancel)
+                && crate::media::preview_jpeg(token, &jpg)
+            {
+                return Ok(());
+            }
+            ensure!(!cancel.load(Ordering::Relaxed), "Cancelled");
+            ensure!(self.preview_delay().is_zero(), "Recorder busy");
+            // Some recorders return a JSON error even on HTTP 200.
+            self.snapshot_denied.store(true, Ordering::Relaxed);
+        }
+        crate::media::preview_recording(
+            token,
+            t,
+            self.background_archive(id, t, t + 3000, cancel)?,
+            cancel,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_listed_camera_events_in_range() {
+        let data = json!({"code":200,"totalItems":8,"items":[
+            {"global_channel_id":"A","UTC_time_s":"123","content":"Motion detected","log_id":2,"log_type":3},
+            {"global_channel_id":"b","UTC_time":125},{"global_channel_id":"a","UTC_time":4},
+            {"global_channel_id":"a","UTC_time":126,"log_type":1}
+        ]});
+        let p = page(&data, &["a".into()], 2, 110, 130).unwrap();
+        assert_eq!(p["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(p["entries"][0]["id"], "a");
+        assert_eq!(p["more"], true);
+        assert_eq!(p["next"], 6);
+        assert!(page(&json!({"code":2483159049u32}), &[], 0, 1, 2).is_err());
+    }
+}

@@ -1,0 +1,2482 @@
+import QtMultimedia
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Dialogs
+import QtQuick.Layouts
+import QvrPlay 1.0
+
+ApplicationWindow {
+    id: app
+
+    readonly property color ink: "#edf2fa"
+    readonly property color muted: "#96a6ba"
+    readonly property color panel: "#141b25"
+    readonly property color accent: "#56e0c3"
+    readonly property color line: "#293443"
+    readonly property color alarm: "#ffa95a"
+    property bool connected: false
+    property bool busy: false
+    property string failure: ""
+    property var cameras: []
+    property var recentRecorders: []
+    property int parallelRequests: 4
+    property var order: []
+    property int active: -1
+    property int solo: -1
+    property int serial: 0
+    property int sessionToken: 0
+    property int revision: 0
+    property double now: Date.now()
+    property double day: midnight(now, 0)
+    property double nextDay: midnight(day, 1)
+    property double start: 0
+    property double epoch: 0
+    property double pausedAt: 0
+    property double position: pausedAt || (start ? start + Math.max(0, now - epoch) : now)
+    property double markIn: 0
+    property double markOut: 0
+    property var indexEntries: []
+    property var historyRows: []
+    readonly property var entries: indexEntries.concat(historyRows)
+    property bool onlyGrid: false
+    property int historyToken: 0
+    property double historyEnd: 0
+    property int historyOffset: 0
+    property bool historyMore: false
+    property bool historyRefresh: false
+    property string historyError: ""
+    property var thumbnails: ({
+    })
+    property string previewKey: ""
+    property int previewToken: 0
+    property bool hoverRequest: false
+    property double nextPreviewAt: 0
+    property var alarmCursor: ({
+    })
+    property var lastAlarm: ({
+    })
+    readonly property var alertRows: entries.filter((e) => {
+        return e.event && e.start >= day && e.start < nextDay && cameras.some((cam, i) => {
+            return cam.id === e.id && (!onlyGrid || order.includes(i));
+        });
+    }).sort((a, b) => {
+        return b.start - a.start;
+    })
+    property var found: []
+    property int scanToken: 0
+    property bool scanning: false
+    property string drawer: ""
+    property var downloads: []
+    readonly property var pending: downloads.filter((d) => {
+        return !d.done;
+    })
+    readonly property bool exporting: pending.length > 0
+    property bool closingAfterCancel: false
+    property string notice: ""
+    property int dragging: -1
+    property point pointer
+
+    function resetAlerts() {
+        historyRows = [];
+        historyOffset = 0;
+        historyEnd = 0;
+        historyError = "";
+        historyMore = false;
+        historyToken = 0;
+        for (let token of Object.values(thumbnails))
+            if (token) backend.releasePreview(token);
+        thumbnails = ({});
+        cancelPreview();
+        alarmCursor = ({
+        });
+        lastAlarm = ({
+        });
+        getAlerts(false);
+    }
+
+    function getAlerts(more, refresh = false) {
+        if (!connected || historyToken || host.text === "demo.invalid")
+            return ;
+
+        historyToken = ++serial;
+        historyRefresh = refresh;
+        if (!more && !refresh) {
+            historyEnd = Math.min(nextDay - 1, Date.now());
+            historyOffset = 0;
+        }
+        send({
+            "op": "alerts",
+            "token": historyToken,
+            "begin": day,
+            "end": refresh ? Date.now() : historyEnd,
+            "offset": more ? historyOffset : 0
+        });
+    }
+
+    function readAlerts(e) {
+        if (e.token !== historyToken)
+            return ;
+
+        historyToken = 0;
+        if (e.error) {
+            if (e.type === "alarm")
+                toast(e.error);
+            else
+                historyError = e.error;
+            return ;
+        }
+        if (e.type === "alarm") {
+            if (!e.entries.length) {
+                toast("No further alarm recording found");
+                return ;
+            }
+            let hit = e.entries[0];
+            alarmCursor[hit.id] = hit.start + 60000;
+        } else {
+            historyError = "";
+            if (!historyRefresh) {
+                if (!historyOffset)
+                    historyRows = [];
+
+                historyOffset = e.next;
+                historyMore = e.more;
+            }
+        }
+        let known = new Set(historyRows.map((row) => {
+            return row.key;
+        }));
+        let fresh = e.entries.filter((row) => {
+            return !known.has(row.key);
+        });
+        if (historyRefresh && e.type === "alerts" && fresh.length) {
+            // If a whole page arrived between polls, start a new page window
+            // so "Load older" can reach the intervening records.
+            if (e.more && fresh.length === e.entries.length) {
+                getAlerts(false);
+                return ;
+            }
+            let seen = Object.assign({
+            }, lastAlarm);
+            for (let row of fresh) if (row.start >= Date.now() - 20000) {
+                seen[row.id] = Date.now();
+            }
+            lastAlarm = seen;
+        }
+        if (fresh.length)
+            historyRows = historyRows.concat(fresh);
+
+    }
+
+    function findAlarm() {
+        if (active < 0 || historyToken)
+            return ;
+
+        let id = cameras[active].id;
+        historyToken = ++serial;
+        send({
+            "op": "alarm",
+            "token": historyToken,
+            "id": id,
+            "begin": alarmCursor[id] || day,
+            "end": Math.min(nextDay - 1, Date.now())
+        });
+    }
+
+    function playAlert(e) {
+        let i = cameras.findIndex((cam) => {
+            return cam.id === e.id;
+        });
+        if (i < 0)
+            return ;
+
+        select(i);
+        seek(e.start);
+        if (bar.xAt(e.start) < 0 || bar.xAt(e.start) > bar.width)
+            bar.resetView();
+
+    }
+
+    function markAlert(e) {
+        playAlert(e);
+        markIn = Math.max(day, e.start - 10000);
+        markOut = Math.min(nextDay, Date.now(), e.start + 20000);
+        bar.span = 120000;
+        bar.viewStart = Math.max(day, Math.min(e.start - 60000, nextDay - bar.span));
+        bar.requestPaint();
+        toast("Clip selected · Choose Export MP4 to save");
+    }
+
+    function jump(seconds) {
+        let t = Math.min(now, Math.max(day, position + seconds * 1000));
+        seek(t >= now ? 0 : t);
+        if (bar.xAt(t) < 0 || bar.xAt(t) > bar.width) {
+            bar.viewStart = Math.max(day, Math.min(t - bar.span / 2, nextDay - bar.span));
+            bar.requestPaint();
+        }
+    }
+
+    function imageKey(e) {
+        return e.id + "@" + e.start;
+    }
+
+    function cancelPreview() {
+        // Keep the worker slot until its reply, including session cleanup.
+        if (previewToken && previewKey) {
+            send({op: "stop", token: previewToken});
+            previewKey = "";
+        }
+    }
+
+    function requestPreview(id, stamp, hover = false) {
+        let key = id + "@" + stamp;
+        if (thumbnails[key] !== undefined)
+            return false;
+
+        previewKey = key;
+        hoverRequest = hover;
+        nextPreviewAt = Date.now() + 1000;
+        previewToken = ++serial;
+        send({
+            "op": "thumbnail",
+            "token": previewToken,
+            "id": id,
+            "stamp": stamp
+        });
+        return true;
+    }
+
+    function loadVisiblePreview() {
+        if (previewToken || Date.now() < nextPreviewAt || scanning || (track.containsMouse && !track.settled))
+            return ;
+        // The settled pointer gets priority over the next alert card.
+        if (track.settled && track.camera && track.stamp > 0 && track.stamp <= now && requestPreview(track.camera.id, track.stamp, true))
+            return ;
+
+        if (!alertList.visible || alertList.moving)
+            return ;
+
+        let first = Math.max(0, Math.floor((alertList.contentY - alertList.originY) / 102));
+        let end = Math.min(alertRows.length, first + Math.ceil(alertList.height / 102) + 1);
+        for (let i = first; i < end; i++) {
+            let e = alertRows[i];
+            if (requestPreview(e.id, e.start))
+                return ;
+
+        }
+    }
+
+    function enqueue(cam, path, a, b) {
+        if (pending.some((d) => {
+            return d.path === path;
+        })) {
+            toast("That file is already queued");
+            return ;
+        }
+        let job = {
+            "token": ++serial,
+            "op": "export",
+            "id": cam.id,
+            "name": cam.name,
+            "fps": cam.fps,
+            "path": path,
+            "start": a,
+            "end": b,
+            "status": "Queued",
+            "percent": 0,
+            "bytes": 0,
+            "done": false,
+            "error": ""
+        };
+        downloads = downloads.concat([job]);
+        drawer = "Downloads";
+        runNext();
+    }
+
+    // Replace the changed row so its bindings update without rebuilding
+    // the whole list under a pressed Cancel button.
+    function patchDownload(token, changes) {
+        downloads = downloads.map((job) => {
+            return job.token === token ? Object.assign({
+            }, job, changes) : job;
+        });
+    }
+
+    function runNext() {
+        let d = pending[0];
+        if (d && d.status === "Queued") {
+            patchDownload(d.token, {
+                "status": "Connecting"
+            });
+            send(d);
+        }
+    }
+
+    function cancelDownload(job) {
+        if (job.done || job.status === "Cancelling")
+            return ;
+
+        if (job.status === "Queued") {
+            patchDownload(job.token, {
+                "done": true,
+                "status": "Cancelled"
+            });
+        } else {
+            patchDownload(job.token, {
+                "status": "Cancelling"
+            });
+            send({
+                "op": "stop",
+                "token": job.token
+            });
+        }
+    }
+
+    function updateDownload(e) {
+        let d = downloads.find((j) => {
+            return j.token === e.token;
+        });
+        if (!d || d.done)
+            return ;
+
+        if (e.type === "progress") {
+            let status = d.status === "Cancelling" ? d.status : (e.finishing ? "Finalizing" : "Downloading");
+            patchDownload(e.token, {
+                "bytes": e.bytes,
+                "percent": e.percent,
+                "status": status
+            });
+            return ;
+        }
+        patchDownload(e.token, {
+            "status": e.status,
+            "error": e.error,
+            "done": true,
+            "percent": e.status === "Saved" ? 100 : d.percent
+        });
+        toast(e.status === "Saved" ? "MP4 saved" : d.name + " · " + e.status);
+        runNext();
+        if (closingAfterCancel && !exporting)
+            Qt.quit();
+
+    }
+
+    function send(data) {
+        backend.send(JSON.stringify(data));
+    }
+
+    function midnight(t, n) {
+        let d = new Date(t);
+        return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n).getTime();
+    }
+
+    function time(t) {
+        return Qt.formatDateTime(new Date(t), "HH:mm:ss");
+    }
+
+    function date(t) {
+        return Qt.formatDateTime(new Date(t), "ddd, d MMM yyyy");
+    }
+
+    function toast(s) {
+        notice = s;
+        dismiss.restart();
+    }
+
+    function chooseRecorder(row) {
+        recentMenu.close();
+        failure = "";
+        password.clear();
+        host.text = row.host;
+        user.text = row.user;
+        parallelRequests = Math.max(1, Math.min(16, row.parallel || 4));
+        password.forceActiveFocus();
+    }
+
+    function setRecents(rows, forgot) {
+        recentRecorders = rows;
+        if (forgot && host.text === forgot) {
+            host.clear();
+            parallelRequests = 4;
+            user.clear();
+            password.clear();
+            host.forceActiveFocus();
+        } else if (!forgot && rows.length && !busy && !connected && !host.text && !user.text) {
+            chooseRecorder(rows[0]);
+        }
+    }
+
+    function login() {
+        if (busy || !host.text.trim() || !user.text || !password.text)
+            return ;
+
+        busy = true;
+        failure = "";
+        send({
+            "op": "login",
+            "host": host.text.trim(),
+            "user": user.text,
+            "password": password.text,
+            "parallel": parallelRequests,
+            "allow": allow.checked
+        });
+        password.clear();
+    }
+
+    function select(i, slot = -1) {
+        let a = order.slice(), old = a.indexOf(i);
+        if (old < 0) {
+            a.splice(slot < 0 ? a.length : slot, 0, i);
+        } else if (slot >= 0 && slot < a.length) {
+            a[old] = a[slot];
+            a[slot] = i;
+        }
+        order = a;
+        active = i;
+    }
+
+    function remove(i) {
+        order = order.filter((v) => {
+            return v !== i;
+        });
+        if (active === i)
+            active = order.length ? order[0] : -1;
+
+    }
+
+    function dropCamera() {
+        let p = wall.mapFromItem(app.contentItem, pointer.x, pointer.y);
+        if (p.x >= 0 && p.y >= 0 && p.x < wall.width && p.y < wall.height)
+            select(dragging, Math.floor(p.x / wall.cw) + wall.cols * Math.floor(p.y / wall.ch));
+
+        dragging = -1;
+    }
+
+    function fullscreen(i) {
+        if (solo >= 0) {
+            solo = -1;
+            app.showNormal();
+        } else {
+            active = i;
+            solo = i;
+            app.showFullScreen();
+        }
+    }
+
+    function pause() {
+        if (pausedAt) {
+            seek(pausedAt);
+            return ;
+        }
+        if (!start)
+            return ;
+
+        pausedAt = position;
+        for (let i of order) {
+            let t = tiles.itemAt(i);
+            if (t.token)
+                send({
+                "op": "stop",
+                "token": t.token
+            });
+
+        }
+    }
+
+    function seek(t) {
+        if (t > Date.now()) {
+            toast("Choose a time in the past");
+            return ;
+        }
+        pausedAt = 0;
+        start = Math.floor(t);
+        epoch = Date.now();
+        revision++;
+        if (!t)
+            day = midnight(Date.now(), 0);
+
+    }
+
+    function stopScan() {
+        if (scanning)
+            send({
+            "op": "stop",
+            "token": scanToken
+        });
+
+        scanning = false;
+        scanToken = 0;
+    }
+
+    function scan() {
+        stopScan();
+        scanning = true;
+        scanToken = ++serial;
+        let days = [];
+        for (let i = 0; i < 7; i++) {
+            let a = midnight(now, -dates.offset - i);
+            days.push([a, Math.min(midnight(a, 1), Date.now())]);
+        }
+        send({
+            "op": "scan",
+            "token": scanToken,
+            "days": days,
+            "ids": order.map((i) => {
+                return cameras[i].id;
+            })
+        });
+    }
+
+    onEntriesChanged: {
+        if (bar)
+            bar.requestPaint();
+
+    }
+    onClosing: (event) => {
+        if (exporting) {
+            event.accepted = false;
+            quitDialog.open();
+        }
+    }
+    visible: true
+    width: 414
+    height: 496
+    minimumWidth: connected ? 900 : 400
+    minimumHeight: connected ? 560 : 496
+    title: "QVR Play"
+    color: "#0c1016"
+    font.family: "Inter"
+    font.pixelSize: 14
+    onOrderChanged: stopScan()
+    onDrawerChanged: {
+        if (drawer !== "Alerts" && !hoverRequest)
+            cancelPreview();
+    }
+    onDayChanged: {
+        markIn = 0;
+        markOut = 0;
+        bar.resetView();
+        resetAlerts();
+    }
+
+    Timer {
+        interval: 180
+        running: connected && (drawer === "Alerts" || track.settled) && solo < 0
+        repeat: true
+        onTriggered: loadVisiblePreview()
+    }
+
+    Timer {
+        interval: 10000
+        running: connected && !historyError && day === midnight(now, 0) && host.text !== "demo.invalid"
+        repeat: true
+        onTriggered: getAlerts(false, true)
+    }
+
+    Dialog {
+        id: quitDialog
+
+        anchors.centerIn: parent
+        modal: true
+        title: "Cancel unfinished downloads and quit?"
+        standardButtons: Dialog.Yes | Dialog.No
+        onAccepted: {
+            closingAfterCancel = true;
+            for (let d of pending.slice().reverse()) cancelDownload(d)
+            if (!exporting)
+                Qt.quit();
+
+        }
+    }
+
+    Connections {
+        function onEventReady(data) {
+            let e = JSON.parse(data);
+            switch (e.type) {
+            case "recent":
+                setRecents(e.rows, e.forgot);
+                break;
+            case "demo":
+                host.text = "demo.invalid";
+                user.text = "Demo";
+                password.text = "demo";
+                login();
+                break;
+            case "connected":
+                busy = false;
+                cameras = e.cams;
+                sessionToken = ++serial;
+                connected = true;
+                resetAlerts();
+                app.width = Math.max(900, Math.min(1360, Screen.width * 0.9));
+                app.height = Math.max(560, Math.min(850, Screen.height * 0.88));
+                app.x = (Screen.width - width) / 2;
+                app.y = (Screen.height - height) / 2;
+                send({
+                    "op": "index",
+                    "token": sessionToken
+                });
+                if (host.text === "demo.invalid" && cameras.length === 4) {
+                    order = [0, 1, 2, 3];
+                    active = 0;
+                }
+                break;
+            case "failed":
+                busy = false;
+                failure = e.error;
+                break;
+            case "tile":
+                for (let i = 0; i < tiles.count; i++) {
+                    let item = tiles.itemAt(i);
+                    if (item && item.token === e.token) {
+                        item.status = e.error || "";
+                        item.mode = e.label || "";
+                    }
+                }
+                break;
+            case "index":
+                if (connected && e.token === sessionToken)
+                    indexEntries = e.entries;
+
+                break;
+            case "alarm":
+            case "alerts":
+                readAlerts(e);
+                break;
+            case "thumbnail":
+                if (e.token !== previewToken || !previewKey) {
+                    if (e.token === previewToken)
+                        previewToken = 0;
+                    if (e.ready)
+                        backend.releasePreview(e.token);
+                    break;
+                }
+                previewToken = 0;
+                if (e.retryMs > 0) {
+                    nextPreviewAt = Date.now() + Math.max(1000, e.retryMs);
+                    break;
+                }
+                let cache = Object.assign({}, thumbnails);
+                let keys = Object.keys(cache);
+                if (keys.length >= 80) {
+                    if (cache[keys[0]]) backend.releasePreview(cache[keys[0]]);
+                    delete cache[keys[0]];
+                }
+                cache[previewKey] = e.ready ? e.token : 0;
+                thumbnails = cache;
+                break;
+            case "found":
+                if (e.token === scanToken) {
+                    found = found.filter((v) => {
+                        return v.day !== e.day || v.id !== e.id;
+                    }).concat([e]);
+                    bar.requestPaint();
+                }
+                break;
+            case "scanned":
+                if (e.token === scanToken)
+                    scanning = false;
+
+                break;
+            case "progress":
+            case "export":
+                updateDownload(e);
+                break;
+            }
+        }
+
+        target: backend
+    }
+
+    Timer {
+        id: dismiss
+
+        interval: 4800
+        onTriggered: notice = ""
+    }
+
+    Timer {
+        running: connected
+        repeat: true
+        interval: 250
+        onTriggered: {
+            let was = now;
+            now = Date.now();
+            if (!app.start && day === midnight(was, 0) && now >= nextDay)
+                day = midnight(now, 0);
+
+            if (app.start && !pausedAt && position >= Math.min(nextDay, now))
+                seek(0);
+
+        }
+    }
+
+    Timer {
+        running: connected
+        repeat: true
+        interval: 2500
+        onTriggered: send({
+            "op": "index",
+            "token": sessionToken
+        })
+    }
+
+    Shortcut {
+        sequence: "J"
+        enabled: connected && order.length > 0 && (start > 0 || day === midnight(now, 0))
+        onActivated: jump(-10)
+    }
+
+    Shortcut {
+        sequence: "L"
+        enabled: connected && start > 0
+        onActivated: jump(10)
+    }
+
+    Shortcut {
+        sequence: "Space"
+        enabled: start > 0
+        onActivated: pause()
+    }
+
+    Shortcut {
+        sequence: "Escape"
+        enabled: solo >= 0
+        onActivated: fullscreen(solo)
+    }
+
+    Shortcut {
+        sequence: "F11"
+        enabled: active >= 0
+        onActivated: fullscreen(active)
+    }
+
+    Item {
+        id: scene
+
+        anchors.fill: parent
+
+        Rectangle {
+            visible: !connected
+            anchors.fill: parent
+            color: panel
+
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 30
+                spacing: 8
+
+                Brand {
+                }
+
+                Item {
+                    Layout.preferredHeight: 5
+                }
+
+                Txt {
+                    text: "Connect to a recorder"
+                    font.pixelSize: 23
+                    font.weight: Font.DemiBold
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.bottomMargin: 2
+                    spacing: 5
+                    enabled: !busy
+
+                    Caption {
+                        text: "QVR Pro   /   HTTPS"
+                        Layout.fillWidth: true
+                    }
+
+                    Caption {
+                        text: "Parallel requests"
+                    }
+
+                    Action {
+                        implicitHeight: 26
+                        leftPadding: 8
+                        rightPadding: 8
+                        text: "−"
+                        Accessible.name: "Decrease parallel requests"
+                        enabled: parallelRequests > 1
+                        onClicked: parallelRequests--
+                    }
+
+                    Txt {
+                        Layout.preferredWidth: 20
+                        horizontalAlignment: Text.AlignHCenter
+                        text: parallelRequests
+                    }
+
+                    Action {
+                        implicitHeight: 26
+                        leftPadding: 8
+                        rightPadding: 8
+                        text: "+"
+                        Accessible.name: "Increase parallel requests"
+                        enabled: parallelRequests < 16
+                        onClicked: parallelRequests++
+                    }
+                }
+
+                Field {
+                    id: host
+
+                    enabled: !busy
+                    placeholderText: "IP or hostname[:port]"
+                    focus: true
+                    rightPadding: recentButton.visible ? recentButton.width + 10 : 11
+                    onTextEdited: password.clear()
+                    Keys.onDownPressed: if (recentRecorders.length) recentMenu.open()
+
+                    Action {
+                        id: recentButton
+
+                        visible: recentRecorders.length > 0
+                        anchors.right: parent.right
+                        anchors.rightMargin: 5
+                        anchors.verticalCenter: parent.verticalCenter
+                        implicitHeight: 30
+                        text: "Recent  ▾"
+                        Accessible.name: "Recent recorders"
+                        onClicked: recentMenu.open()
+                    }
+
+                    Popup {
+                        id: recentMenu
+
+                        y: host.height + 4
+                        width: host.width
+                        height: Math.min(232, recentRecorders.length * 52 + 12)
+                        padding: 6
+                        focus: true
+                        onOpened: {
+                            recentList.currentIndex = Math.max(0, recentRecorders.findIndex(r => r.host === host.text));
+                            recentList.forceActiveFocus();
+                        }
+
+                        background: Rectangle {
+                            color: "#192330"
+                            radius: 9
+                            border.color: line
+                        }
+
+                        contentItem: ListView {
+                            id: recentList
+
+                            clip: true
+                            model: recentRecorders
+                            boundsBehavior: Flickable.StopAtBounds
+                            Keys.onReturnPressed: if (currentIndex >= 0) chooseRecorder(recentRecorders[currentIndex])
+                            Keys.onEnterPressed: if (currentIndex >= 0) chooseRecorder(recentRecorders[currentIndex])
+                            ScrollBar.vertical: ScrollBar {}
+
+                            delegate: Rectangle {
+                                id: recentRow
+
+                                required property int index
+                                required property var modelData
+                                width: ListView.view.width - 6
+                                height: 52
+                                color: pick.containsMouse ? "#28394b" : ListView.isCurrentItem ? "#193738" : "transparent"
+                                radius: 6
+
+                                Txt {
+                                    x: 10
+                                    y: 7
+                                    width: parent.width - 58
+                                    elide: Text.ElideRight
+                                    text: recentRow.modelData.host
+                                    font.weight: Font.DemiBold
+                                }
+
+                                Caption {
+                                    x: 10
+                                    y: 28
+                                    width: parent.width - 58
+                                    elide: Text.ElideRight
+                                    text: recentRow.modelData.user
+                                }
+
+                                MouseArea {
+                                    id: pick
+
+                                    anchors.fill: parent
+                                    anchors.rightMargin: 40
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: chooseRecorder(recentRow.modelData)
+                                }
+
+                                Action {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.right: parent.right
+                                    text: "×"
+                                    flatStyle: true
+                                    Accessible.name: "Forget " + recentRow.modelData.host
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: "Forget this recorder"
+                                    onClicked: {
+                                        recentMenu.close();
+                                        send({op: "forget", host: recentRow.modelData.host});
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Field {
+                    id: user
+
+                    enabled: !busy
+                    placeholderText: "Username"
+                }
+
+                Field {
+                    id: password
+
+                    enabled: !busy
+                    placeholderText: "Password"
+                    echoMode: TextInput.Password
+                }
+
+                CheckBox {
+                    id: allow
+
+                    enabled: !busy
+                    checked: true
+                    leftPadding: 0
+                    spacing: 8
+
+                    indicator: Rectangle {
+                        width: 17
+                        height: 17
+                        radius: 4
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: allow.checked ? accent : line
+
+                        Txt {
+                            anchors.centerIn: parent
+                            text: allow.checked ? "✓" : ""
+                            color: panel
+                            font.bold: true
+                        }
+
+                    }
+
+                    contentItem: Txt {
+                        leftPadding: 25
+                        text: "Allow untrusted certificates"
+                        font.pixelSize: 13
+                    }
+
+                }
+
+                Caption {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    Layout.preferredHeight: 36
+                    text: failure || (allow.checked ? "Encrypted, but the recorder’s identity isn’t verified. Use only on a trusted network." : "The recorder must present a trusted certificate.")
+                    color: failure ? alarm : muted
+                }
+
+                Action {
+                    text: busy ? "Connecting…" : "Connect"
+                    primary: true
+                    enabled: !busy && host.text.trim() !== "" && user.text !== "" && password.text !== ""
+                    Layout.fillWidth: true
+                    implicitHeight: 42
+                    onClicked: login()
+                }
+
+            }
+
+        }
+
+        Rectangle {
+            id: head
+
+            visible: connected && solo < 0
+            width: parent.width
+            height: 56
+            color: panel
+
+            Row {
+                anchors.left: parent.left
+                anchors.leftMargin: 18
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 24
+
+                Brand {
+                }
+
+                Rectangle {
+                    width: 1
+                    height: 24
+                    y: 3
+                    color: line
+                }
+
+                Caption {
+                    text: host.text === "demo.invalid" ? "Offline demo" : host.text
+                    height: 30
+                    elide: Text.ElideRight
+                    width: Math.min(200, Math.max(0, headerActions.x - 245))
+                }
+
+            }
+
+            Row {
+                id: headerActions
+
+                anchors.right: parent.right
+                anchors.rightMargin: 16
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 12
+
+                Caption {
+                    height: 34
+                    visible: app.width >= 1210
+                    text: order.length + " viewing    /    " + cameras.length + " cameras"
+                }
+
+                Action {
+                    text: "Alerts" + (alertRows.length ? "  " + alertRows.length + (historyMore ? "+" : "") : "")
+                    primary: drawer === "Alerts"
+                    onClicked: drawer = primary ? "" : "Alerts"
+                }
+
+                Action {
+                    text: "↓  Downloads" + (exporting ? "  " + pending.length + " · " + pending[0].percent + "%" : "")
+                    primary: drawer === "Downloads"
+                    onClicked: drawer = primary ? "" : "Downloads"
+                }
+
+                Action {
+                    text: "Full screen"
+                    enabled: active >= 0
+                    onClicked: fullscreen(active)
+                }
+
+                Action {
+                    text: "Disconnect"
+                    enabled: !exporting
+                    flatStyle: true
+                    onClicked: {
+                        order = [];
+                        active = -1;
+                        send({
+                            "op": "logout"
+                        });
+                        downloads = [];
+                        drawer = "";
+                        cameras = [];
+                        connected = false;
+                        indexEntries = [];
+                        resetAlerts();
+                        onlyGrid = false;
+                        found = [];
+                        seek(0);
+                        app.width = 414;
+                        app.height = 496;
+                        password.forceActiveFocus();
+                    }
+                }
+
+            }
+
+        }
+
+        Rectangle {
+            id: rail
+
+            visible: connected && solo < 0
+            width: 206
+            anchors.top: head.bottom
+            anchors.bottom: parent.bottom
+            color: panel
+
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 12
+                spacing: 12
+
+                Caption {
+                    text: "CAMERAS"
+                    font.letterSpacing: 1.6
+                    Layout.leftMargin: 6
+                    Layout.topMargin: 8
+                }
+
+                ListView {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    spacing: 5
+                    model: cameras
+
+                    delegate: Rectangle {
+                        required property int index
+                        required property var modelData
+                        property bool selected: order.includes(index)
+
+                        width: ListView.view.width
+                        height: 57
+                        radius: 8
+                        color: active === index ? "#193738" : hover.containsMouse ? "#202c3b" : "transparent"
+
+                        Rectangle {
+                            x: 9
+                            y: 24
+                            width: 8
+                            height: 8
+                            radius: 4
+                            color: selected ? accent : "#506075"
+                        }
+
+                        Txt {
+                            x: 26
+                            y: 9
+                            width: parent.width - 53
+                            elide: Text.ElideRight
+                            text: modelData.name
+                            font.weight: Font.Medium
+                        }
+
+                        Caption {
+                            x: 26
+                            y: 31
+                            text: modelData.resolution || "Channel " + (index + 1)
+                        }
+
+                        Txt {
+                            anchors.right: parent.right
+                            anchors.rightMargin: 10
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: selected ? "−" : "+"
+                            color: muted
+                            font.pixelSize: 18
+                        }
+
+                        MouseArea {
+                            id: hover
+
+                            property point origin
+
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            preventStealing: true
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            ToolTip.visible: containsMouse && !pressed
+                            ToolTip.delay: 800
+                            ToolTip.text: "Right-click to copy camera GUID"
+                            onPressed: (m) => {
+                                origin = Qt.point(m.x, m.y);
+                            }
+                            onPositionChanged: (m) => {
+                                if (pressed && (pressedButtons & Qt.LeftButton) && Math.abs(m.x - origin.x) > 7)
+                                    dragging = index;
+
+                                if (pressed)
+                                    pointer = mapToItem(app.contentItem, m.x, m.y);
+
+                            }
+                            onReleased: (m) => {
+                                if (m.button === Qt.RightButton) {
+                                    copyField.text = modelData.id;
+                                    copyField.selectAll();
+                                    copyField.copy();
+                                    toast("Copied GUID for " + modelData.name);
+                                } else if (dragging >= 0)
+                                    dropCamera();
+                                else if (selected && m.x > width - 36)
+                                    remove(index);
+                                else
+                                    select(index);
+                            }
+                            onCanceled: dragging = -1
+                        }
+
+                    }
+
+                    ScrollBar.vertical: ScrollBar {
+                    }
+
+                }
+
+                Action {
+                    text: order.length ? "Clear grid" : "View all"
+                    Layout.fillWidth: true
+                    onClicked: {
+                        if (order.length) {
+                            order = [];
+                            active = -1;
+                        } else {
+                            order = cameras.map((c, i) => {
+                                return i;
+                            });
+                            active = 0;
+                        }
+                    }
+                }
+
+                Caption {
+                    text: "Drag to arrange\nDouble-click to expand\nScroll to zoom"
+                    lineHeight: 1.45
+                    Layout.leftMargin: 6
+                    Layout.bottomMargin: 8
+                }
+
+            }
+
+        }
+
+        Item {
+            id: wall
+
+            property int cols: solo >= 0 ? 1 : Math.max(1, Math.ceil(Math.sqrt(order.length)))
+            property int rows: solo >= 0 ? 1 : Math.max(1, Math.ceil(order.length / cols))
+            property real cw: width / cols
+            property real ch: height / rows
+
+            visible: connected
+            x: solo < 0 ? rail.width + 8 : 0
+            y: solo < 0 ? head.height + 8 : 0
+            width: parent.width - x - (solo < 0 ? 8 + inspector.width : 0)
+            height: parent.height - y - (solo < 0 ? footer.height + 8 : 0)
+
+            Column {
+                anchors.centerIn: parent
+                spacing: 14
+                visible: !order.length
+
+                Grid {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    columns: 2
+                    spacing: 5
+
+                    Repeater {
+                        model: 4
+
+                        Rectangle {
+                            width: 38
+                            height: 24
+                            radius: 4
+                            color: index === 0 ? "#1a4744" : panel
+                            border.color: index === 0 ? accent : line
+                        }
+
+                    }
+
+                }
+
+                Txt {
+                    text: "Choose your view"
+                    font.pixelSize: 22
+                    anchors.horizontalCenter: parent.horizontalCenter
+                }
+
+                Caption {
+                    text: "Click or drag a camera here to begin."
+                }
+
+            }
+
+            Repeater {
+                id: tiles
+
+                model: cameras
+
+                delegate: Rectangle {
+                    id: tile
+
+                    required property int index
+                    required property var modelData
+                    property int slot: solo >= 0 ? 0 : order.indexOf(index)
+                    property bool watching: connected && order.includes(index) && (solo < 0 || solo === index)
+                    property int token: 0
+                    property string mode: ""
+                    readonly property bool hasFrame: video.sourceRect.width > 0
+                    property string status: ""
+                    property real zoom: 1
+                    property real panX: 0
+                    property real panY: 0
+                    property bool sub: modelData.streams !== 1 && width * zoom * Screen.devicePixelRatio < 850 && height * zoom * Screen.devicePixelRatio < 600
+                    property bool alert: !start && (now - (lastAlarm[modelData.id] || 0) < 6000 || indexEntries.some((e) => {
+                        return e.id === modelData.id && e.event && e.start <= now && now - e.start < 6000;
+                    }))
+
+                    function stop() {
+                        if (token) {
+                            backend.detach(token);
+                            send({
+                                "op": "stop",
+                                "token": token
+                            });
+                            token = 0;
+                        }
+                    }
+
+                    function refresh() {
+                        stop();
+                        if (!watching)
+                            return ;
+
+                        if (pausedAt) {
+                            status = "Paused";
+                            return ;
+                        }
+                        token = ++serial;
+                        backend.attach(token, video.videoSink);
+                        status = "Connecting…";
+                        mode = "";
+                        send({
+                            "op": "watch",
+                            "token": token,
+                            "id": modelData.id,
+                            "sub": sub,
+                            "start": start ? Math.floor(position) : 0,
+                            "epoch": Math.max(now, epoch),
+                            "end": Math.min(nextDay, Date.now()),
+                            "fps": modelData.fps
+                        });
+                    }
+
+                    x: (slot % wall.cols) * wall.cw + 3
+                    y: Math.floor(slot / wall.cols) * wall.ch + 3
+                    width: wall.cw - 6
+                    height: wall.ch - 6
+                    visible: watching
+                    color: "#05080b"
+                    radius: 8
+                    onWatchingChanged: {
+                        if (watching)
+                            restart.restart();
+                        else
+                            stop();
+                    }
+                    onSubChanged: {
+                        if (watching && !start)
+                            restart.restart();
+
+                    }
+                    Component.onDestruction: stop()
+
+                    Connections {
+                        function onRevisionChanged() {
+                            if (tile.watching)
+                                restart.restart();
+
+                        }
+
+                        target: app
+                    }
+
+                    Timer {
+                        id: restart
+
+                        interval: 180
+                        onTriggered: tile.refresh()
+                    }
+
+                    Item {
+                        anchors.fill: parent
+                        anchors.margins: 3
+                        clip: true
+
+                        Item {
+                            anchors.fill: parent
+                            transform: [
+                                Scale {
+                                    xScale: tile.zoom
+                                    yScale: tile.zoom
+                                },
+                                Translate {
+                                    x: tile.panX
+                                    y: tile.panY
+                                }
+                            ]
+
+                            VideoOutput {
+                                id: video
+
+                                anchors.fill: parent
+                                visible: GraphicsInfo.api !== GraphicsInfo.Software
+                            }
+
+                            SoftwareVideo {
+                                anchors.fill: parent
+                                visible: GraphicsInfo.api === GraphicsInfo.Software
+                                source: visible ? video.videoSink : null
+                            }
+
+                        }
+
+                    }
+
+                    Caption {
+                        anchors.centerIn: parent
+                        text: tile.status
+                        visible: !!text
+                        width: parent.width - 32
+                        wrapMode: Text.WordWrap
+                        horizontalAlignment: Text.AlignHCenter
+                    }
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 8
+                        color: "transparent"
+                        border.width: 2
+                        border.color: tile.alert ? alarm : active === index ? accent : line
+
+                        SequentialAnimation on opacity {
+                            running: tile.alert
+                            loops: Animation.Infinite
+                            onStopped: parent.opacity = 1
+
+                            NumberAnimation {
+                                to: 0.22
+                                duration: 320
+                            }
+
+                            NumberAnimation {
+                                to: 1
+                                duration: 320
+                            }
+
+                        }
+
+                    }
+
+                    Rectangle {
+                        x: 12
+                        y: 12
+                        width: Math.min(tile.width - 58, titleRow.implicitWidth + 20)
+                        height: 28
+                        radius: 6
+                        color: "#c7101721"
+                        clip: true
+
+                        Row {
+                            id: titleRow
+
+                            x: 10
+                            spacing: 8
+
+                            Txt {
+                                height: 28
+                                text: tile.modelData.name
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                            }
+
+                            Caption {
+                                height: 28
+                                text: tile.mode
+                                color: accent
+                            }
+
+                        }
+
+                    }
+
+                    MouseArea {
+                        property point down
+                        property real px
+                        property real py
+
+                        function move(x, y) {
+                            tile.panX = Math.min(0, Math.max(x, width * (1 - tile.zoom)));
+                            tile.panY = Math.min(0, Math.max(y, height * (1 - tile.zoom)));
+                        }
+
+                        anchors.fill: parent
+                        onPressed: (m) => {
+                            active = index;
+                            down = Qt.point(m.x, m.y);
+                            px = tile.panX;
+                            py = tile.panY;
+                        }
+                        onDoubleClicked: fullscreen(index)
+                        onPositionChanged: (m) => {
+                            if (!pressed)
+                                return ;
+
+                            if (tile.zoom > 1) {
+                                move(px + m.x - down.x, py + m.y - down.y);
+                            } else if (solo < 0 && Math.hypot(m.x - down.x, m.y - down.y) > 8) {
+                                dragging = index;
+                                pointer = mapToItem(app.contentItem, m.x, m.y);
+                            }
+                        }
+                        onReleased: {
+                            if (dragging >= 0)
+                                dropCamera();
+
+                        }
+                        onCanceled: dragging = -1
+                        onWheel: (w) => {
+                            let old = tile.zoom;
+                            tile.zoom = Math.max(1, Math.min(8, old * Math.pow(1.2, w.angleDelta.y / 120)));
+                            move(w.x + (tile.panX - w.x) * tile.zoom / old, w.y + (tile.panY - w.y) * tile.zoom / old);
+                        }
+                    }
+
+                    Action {
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: 10
+                        text: solo < 0 ? "×" : "Exit"
+                        leftPadding: 9
+                        rightPadding: 9
+                        implicitHeight: 29
+                        onClicked: solo < 0 ? remove(index) : fullscreen(index)
+                    }
+
+                    Action {
+                        visible: tile.status !== "" && tile.status !== "Connecting…"
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        y: parent.height / 2 + 25
+                        text: "Retry"
+                        onClicked: tile.refresh()
+                    }
+
+                }
+
+            }
+
+        }
+
+        Rectangle {
+            id: inspector
+
+            visible: connected && solo < 0 && drawer !== ""
+            width: visible ? Math.min(364, Math.floor(app.width * 0.36)) : 0
+            anchors.right: parent.right
+            anchors.top: head.bottom
+            anchors.bottom: footer.top
+            color: panel
+            clip: true
+
+            RowLayout {
+                id: inspectorHead
+
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.margins: 12
+                height: 48
+
+                Txt {
+                    text: drawer
+                    font.pixelSize: 17
+                    font.weight: Font.DemiBold
+                    Layout.fillWidth: true
+                }
+
+                Action {
+                    visible: drawer === "Downloads" && downloads.length > pending.length
+                    flatStyle: true
+                    text: "Clear finished"
+                    onClicked: downloads = pending.slice()
+                }
+
+                Action {
+                    text: "×"
+                    flatStyle: true
+                    onClicked: drawer = ""
+                }
+
+            }
+
+            ColumnLayout {
+                visible: drawer === "Alerts"
+                anchors.top: inspectorHead.bottom
+                anchors.bottom: parent.bottom
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.margins: 10
+                spacing: 8
+
+                RowLayout {
+                    Layout.fillWidth: true
+
+                    Action {
+                        text: onlyGrid ? "In grid" : "All cameras"
+                        primary: onlyGrid
+                        implicitHeight: 29
+                        onClicked: onlyGrid = !onlyGrid
+                    }
+
+                    Caption {
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignHCenter
+                        text: Qt.formatDateTime(new Date(day), "ddd, d MMM")
+                    }
+
+                    Action {
+                        text: historyToken ? "…" : "↻"
+                        implicitHeight: 29
+                        enabled: !historyToken
+                        onClicked: resetAlerts()
+                        ToolTip.visible: hovered
+                        ToolTip.text: "Refresh this day"
+                    }
+
+                }
+
+                Caption {
+                    visible: !!historyError
+                    Layout.fillWidth: true
+                    color: alarm
+                    wrapMode: Text.Wrap
+                    text: historyError + " Select a camera to search its alarm recordings."
+                }
+
+                Action {
+                    visible: !!historyError
+                    Layout.fillWidth: true
+                    enabled: active >= 0 && !historyToken
+                    text: "Find next alarm recording"
+                    onClicked: findAlarm()
+                }
+
+                ListView {
+                    id: alertList
+
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    spacing: 6
+                    model: alertRows
+
+                    Caption {
+                        anchors.centerIn: parent
+                        visible: !alertRows.length
+                        text: historyToken ? "Checking recordings…" : onlyGrid ? "No alerts for this view" : "No alerts for this day"
+                    }
+
+                    ScrollBar.vertical: ScrollBar {
+                    }
+
+                    delegate: Rectangle {
+                        id: alertCard
+
+                        required property var modelData
+                        readonly property var cam: cameras.find((c) => {
+                            return c.id === modelData.id;
+                        })
+                        readonly property var photo: thumbnails[imageKey(modelData)]
+                        readonly property bool previewLoaded: alertImage.status === Image.Ready
+
+                        width: ListView.view.width - 6
+                        height: 96
+                        color: cardMouse.containsMouse ? "#273344" : "#1b2532"
+                        radius: 8
+
+                        Rectangle {
+                            id: thumb
+
+                            x: 8
+                            y: 12
+                            width: Math.min(116, parent.width * 0.35)
+                            height: 72
+                            color: "#0b1119"
+                            radius: 5
+                            clip: true
+
+                            Image {
+                                id: alertImage
+                                anchors.fill: parent
+                                fillMode: Image.PreserveAspectFit
+                                cache: false
+                                source: alertCard.photo ? "image://previews/" + alertCard.photo : ""
+                            }
+
+                            Caption {
+                                anchors.centerIn: parent
+                                text: alertCard.photo === undefined ? "…" : alertCard.photo ? "" : "No preview"
+                            }
+
+                        }
+
+                        Column {
+                            x: thumb.width + 18
+                            y: 9
+                            width: parent.width - x - 9
+                            spacing: 4
+
+                            Caption {
+                                text: time(modelData.start)
+                                color: modelData.level === 2 ? "#ff8b89" : alarm
+                                font.family: "monospace"
+                            }
+
+                            Txt {
+                                width: parent.width
+                                elide: Text.ElideRight
+                                text: alertCard.cam ? alertCard.cam.name : ""
+                                font.weight: Font.DemiBold
+                            }
+
+                            Caption {
+                                width: parent.width
+                                text: modelData.detail || "Camera alarm"
+                                wrapMode: Text.Wrap
+                                maximumLineCount: 2
+                                elide: Text.ElideRight
+                            }
+
+                        }
+
+                        MouseArea {
+                            id: cardMouse
+
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: playAlert(modelData)
+                            ToolTip.visible: containsMouse
+                            ToolTip.delay: 800
+                            ToolTip.text: (modelData.detail || "Play camera alarm").replace(/</g, "&lt;")
+                        }
+
+                        Action {
+                            anchors.right: parent.right
+                            anchors.rightMargin: 7
+                            y: 4
+                            implicitHeight: 24
+                            leftPadding: 8
+                            rightPadding: 8
+                            text: "Clip"
+                            flatStyle: true
+                            onClicked: markAlert(modelData)
+                            ToolTip.visible: hovered
+                            ToolTip.text: "Select 10 seconds before and 20 seconds after this alert"
+                        }
+
+                    }
+
+                }
+
+                Action {
+                    visible: historyMore && !historyError
+                    Layout.fillWidth: true
+                    enabled: !historyToken
+                    text: historyToken ? "Loading…" : "Load older alerts"
+                    onClicked: getAlerts(true)
+                }
+
+            }
+
+            ListView {
+                id: transfers
+
+                anchors.top: inspectorHead.bottom
+                anchors.bottom: parent.bottom
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.margins: 10
+                clip: true
+                spacing: 8
+                visible: drawer === "Downloads"
+                model: downloads.length
+
+                Caption {
+                    anchors.centerIn: parent
+                    visible: !downloads.length
+                    text: "Drag a range on the timeline,\nthen choose Export MP4."
+                    horizontalAlignment: Text.AlignHCenter
+                    lineHeight: 1.5
+                }
+
+                ScrollBar.vertical: ScrollBar {
+                }
+
+                delegate: Rectangle {
+                    id: transfer
+
+                    required property int index
+                    readonly property var job: downloads[index] || {
+                        "path": "",
+                        "name": "",
+                        "start": 0,
+                        "end": 0,
+                        "percent": 0,
+                        "status": "",
+                        "error": ""
+                    }
+                    readonly property string displayedStatus: statusLine.text
+                    readonly property color tint: job.status === "Failed" ? alarm : job.status === "Cancelled" ? muted : accent
+
+                    width: ListView.view.width - 6
+                    height: details.implicitHeight + 24
+                    color: "#1b2532"
+                    radius: 9
+
+                    ColumnLayout {
+                        id: details
+
+                        x: 12
+                        y: 12
+                        width: parent.width - 24
+                        spacing: 6
+
+                        Txt {
+                            text: job.path.split("/").pop()
+                            elide: Text.ElideMiddle
+                            Layout.fillWidth: true
+                            font.weight: Font.DemiBold
+                            ToolTip.visible: fileHover.hovered
+                            ToolTip.text: job.path.replace(/</g, "&lt;")
+
+                            HoverHandler {
+                                id: fileHover
+                            }
+
+                        }
+
+                        Caption {
+                            text: job.name + "  ·  " + Qt.formatDateTime(new Date(job.start), "d MMM") + "  " + time(job.start) + " – " + time(job.end)
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            height: 4
+                            radius: 2
+                            color: "#354558"
+
+                            Rectangle {
+                                color: tint
+                                radius: 2
+                                height: 4
+                                width: parent.width * job.percent / 100
+                            }
+
+                        }
+
+                        RowLayout {
+                            Caption {
+                                id: statusLine
+
+                                Layout.fillWidth: true
+                                color: tint
+                                elide: Text.ElideRight
+                                text: job.status + (!job.done ? "  " + job.percent + "%" : "") + (job.bytes ? "  ·  " + (job.bytes / 1.04858e+06).toFixed(1) + " MiB" : "")
+                            }
+
+                            Action {
+                                implicitHeight: 28
+                                enabled: job.status !== "Cancelling"
+                                text: !job.done ? "Cancel" : job.status === "Saved" ? "Folder" : "Retry"
+                                onClicked: {
+                                    if (!job.done)
+                                        cancelDownload(job);
+                                    else if (job.status === "Saved")
+                                        backend.showFolder(job.path);
+                                    else
+                                        enqueue(job, job.path, job.start, job.end);
+                                }
+                            }
+
+                        }
+
+                        Caption {
+                            visible: !!job.error
+                            text: job.error
+                            color: alarm
+                            wrapMode: Text.Wrap
+                            Layout.fillWidth: true
+                        }
+
+                    }
+
+                }
+
+            }
+
+        }
+
+        Rectangle {
+            id: footer
+
+            visible: connected && solo < 0
+            anchors.left: rail.right
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            height: 172
+            color: panel
+
+            RowLayout {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.margins: 17
+                y: 12
+                spacing: 10
+
+                Action {
+                    text: date(day) + "  ▴"
+                    onClicked: dates.open()
+                }
+
+                Action {
+                    text: "●  Live"
+                    primary: !start && day === midnight(now, 0)
+                    onClicked: {
+                        seek(0);
+                        bar.resetView();
+                    }
+                }
+
+                Action {
+                    visible: start > 0
+                    text: pausedAt ? "Resume" : "Pause"
+                    onClicked: pause()
+                }
+
+                Txt {
+                    text: time(position)
+                    font.family: "monospace"
+                    font.pixelSize: 17
+                }
+
+                Caption {
+                    text: markOut > markIn ? time(markIn) + " – " + time(markOut) : active >= 0 ? cameras[active].name : ""
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                }
+
+                Action {
+                    text: "Export MP4"
+                    enabled: active >= 0 && markOut > markIn
+                    onClicked: save.open()
+                }
+
+            }
+
+            Canvas {
+                id: bar
+
+                property double viewStart: day
+                property double span: nextDay - day
+
+                function resetView() {
+                    viewStart = day;
+                    span = midnight(day, 1) - day;
+                    requestPaint();
+                }
+
+                function xAt(t) {
+                    return (t - viewStart) * width / span;
+                }
+
+                function at(x) {
+                    return Math.floor(viewStart + span * Math.min(1, Math.max(0, x / width)));
+                }
+
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.margins: 20
+                y: 54
+                height: 83
+                onPaint: {
+                    let c = getContext("2d");
+                    c.reset();
+                    c.fillStyle = "#202b39";
+                    c.fillRect(0, 30, width, 40);
+                    let step = [1000, 5000, 10000, 30000, 60000, 300000, 600000, 1.8e+06, 3.6e+06, 7.2e+06, 1.44e+07].find((n) => {
+                        return n * width / span >= 68;
+                    }) || 1.44e+07;
+                    c.font = "12px monospace";
+                    for (let t = day + Math.floor((viewStart - day) / step) * step; t < viewStart + span; t += step / 4) {
+                        let x = Math.round(xAt(t)), major = (t - day) % step === 0;
+                        c.fillStyle = major ? "#415064" : "#2d3948";
+                        c.fillRect(x, major ? 23 : 30, 1, major ? 47 : 10);
+                        if (major) {
+                            c.fillStyle = "#a5b6cb";
+                            c.fillText(time(t).slice(0, step < 60000 ? 8 : 5), x + 3, 17);
+                        }
+                    }
+                    for (let f of found) {
+                        let row = order.findIndex((i) => {
+                            return cameras[i].id === f.id;
+                        });
+                        if (row < 0 || f.day !== day || f.stamp < day || f.stamp >= nextDay)
+                            continue;
+
+                        c.fillStyle = accent;
+                        c.fillRect(xAt(f.stamp), 32 + row * 36 / order.length, 3, 36 / order.length);
+                    }
+                    for (let event of [false, true]) {
+                        for (let e of entries) {
+                            let slot = order.findIndex((i) => {
+                                return cameras[i].id === e.id;
+                            });
+                            if (slot < 0 || !!e.event !== event || e.end < viewStart || e.start > viewStart + span)
+                                continue;
+
+                            c.fillStyle = event ? alarm : order[slot] === active ? accent : "#348f86";
+                            c.fillRect(xAt(e.start), 32 + slot * 36 / order.length, Math.max(3, xAt(e.end) - xAt(e.start)), Math.max(1, 36 / order.length - 1));
+                        }
+                    }
+                    if (markOut > markIn) {
+                        c.fillStyle = "#608dbbfc";
+                        c.fillRect(xAt(markIn), 24, xAt(markOut) - xAt(markIn), 50);
+                        c.fillStyle = "#b1d6ff";
+                        for (let t of [markIn, markOut]) c.fillRect(xAt(t), 24, 2, 50)
+                    }
+                    if (now < viewStart + span) {
+                        c.fillStyle = "rgba(6,13,22,.55)";
+                        c.fillRect(Math.max(0, xAt(now)), 30, width, 40);
+                    }
+                }
+
+                Connections {
+                    function onOrderChanged() {
+                        bar.requestPaint();
+                    }
+
+                    function onActiveChanged() {
+                        bar.requestPaint();
+                    }
+
+                    function onMarkOutChanged() {
+                        bar.requestPaint();
+                    }
+
+                    function onMarkInChanged() {
+                        bar.requestPaint();
+                    }
+
+                    target: app
+                }
+
+                Rectangle {
+                    x: bar.xAt(position)
+                    y: 22
+                    width: 2
+                    height: 55
+                    color: ink
+                    visible: x >= 0 && x <= bar.width
+                }
+
+                MouseArea {
+                    id: track
+
+                    property double origin
+                    readonly property var camera: active >= 0 ? cameras[active] : null
+                    readonly property double stamp: containsMouse && !pressed && camera ? Math.floor(bar.at(mouseX) / 1000) * 1000 : 0
+                    property bool settled: false
+
+                    function deferPreview() {
+                        settled = false;
+                        if (hoverRequest)
+                            cancelPreview();
+                        delay.stop();
+                        if (stamp > 0 && stamp <= now && visible)
+                            delay.restart();
+                    }
+
+                    onStampChanged: deferPreview()
+                    onCameraChanged: deferPreview()
+                    onExited: deferPreview()
+                    onVisibleChanged: deferPreview()
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.CrossCursor
+                    onPressed: (m) => {
+                        origin = m.x;
+                        markIn = 0;
+                        markOut = 0;
+                    }
+                    onPositionChanged: (m) => {
+                        // Motion within a single timestamp must also restart the timer.
+                        deferPreview();
+                        if (!pressed)
+                            return ;
+
+                        markIn = bar.at(Math.min(m.x, origin));
+                        markOut = Math.min(now, bar.at(Math.max(m.x, origin)));
+                    }
+                    onReleased: (m) => {
+                        if (Math.abs(origin - m.x) < 4) {
+                            markIn = 0;
+                            markOut = 0;
+                            seek(bar.at(m.x));
+                        }
+                    }
+                    onWheel: (w) => {
+                        deferPreview();
+                        let t = bar.at(w.x);
+                        bar.span = Math.max(30000, Math.min(nextDay - day, bar.span * Math.pow(1.4, -w.angleDelta.y / 120)));
+                        bar.viewStart = Math.max(day, Math.min(nextDay - bar.span, t - bar.span * w.x / width));
+                        bar.requestPaint();
+                    }
+                    ToolTip.visible: containsMouse && !settled
+                    ToolTip.text: time(bar.at(mouseX))
+
+                    Timer {
+                        id: delay
+
+                        interval: 500
+                        onTriggered: {
+                            if (!track.visible || !track.containsMouse || track.pressed || !track.camera || track.stamp > now)
+                                return;
+                            track.settled = true;
+                            loadVisiblePreview();
+                        }
+                    }
+
+                }
+
+            }
+
+            RowLayout {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.margins: 20
+                y: 136
+
+                Caption {
+                    text: "●  Recording"
+                    color: accent
+                    visible: found.length > 0 || entries.some((e) => {
+                        return !e.event;
+                    })
+                }
+
+                Caption {
+                    text: "●  Event"
+                    color: alarm
+                    visible: entries.some((e) => {
+                        return e.event;
+                    })
+                }
+
+                Caption {
+                    text: "No interval index"
+                    visible: !entries.length && !found.length
+                }
+
+                Item {
+                    Layout.fillWidth: true
+                }
+
+                Caption {
+                    text: "Hover to preview   ·   Drag to export   ·   J / L  ±10 s"
+                    visible: footer.width > 690
+                }
+
+                Action {
+                    text: "Fit day"
+                    flatStyle: true
+                    implicitHeight: 26
+                    onClicked: bar.resetView()
+                }
+
+            }
+
+        }
+
+        Rectangle {
+            id: peek
+
+            readonly property var photo: track.camera && track.stamp ? thumbnails[track.camera.id + "@" + track.stamp] : undefined
+
+            visible: footer.visible && track.settled && track.stamp > 0
+            x: Math.max(footer.x + 8, Math.min(footer.x + bar.x + track.mouseX - width / 2, app.width - width - 8))
+            y: footer.y - height - 8
+            width: 226
+            height: 158
+            color: "#101923"
+            border.color: accent
+            radius: 9
+
+            Image {
+                x: 6
+                y: 6
+                width: 214
+                height: 120
+                fillMode: Image.PreserveAspectFit
+                cache: false
+                id: timelineImage
+                source: peek.photo ? "image://previews/" + peek.photo : ""
+            }
+
+            Caption {
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: 56
+                text: peek.photo === undefined ? "Loading preview…" : peek.photo ? "" : "No preview"
+            }
+
+            RowLayout {
+                x: 10
+                y: 130
+                width: parent.width - 20
+
+                Caption {
+                    text: track.camera ? track.camera.name : ""
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                }
+
+                Caption {
+                    text: time(track.stamp)
+                    color: accent
+                    font.family: "monospace"
+                }
+
+            }
+
+        }
+
+        Popup {
+            id: dates
+
+            property int offset: 0
+
+            x: rail.width + 16
+            y: app.height - footer.height - height - 4
+            width: 304
+            height: 394
+            padding: 14
+
+            ColumnLayout {
+                anchors.fill: parent
+
+                RowLayout {
+                    Action {
+                        text: "‹"
+                        onClicked: {
+                            stopScan();
+                            dates.offset += 7;
+                        }
+                    }
+
+                    Caption {
+                        text: "Recording days"
+                        horizontalAlignment: Text.AlignHCenter
+                        Layout.fillWidth: true
+                    }
+
+                    Action {
+                        text: "›"
+                        enabled: dates.offset > 0
+                        onClicked: {
+                            stopScan();
+                            dates.offset -= 7;
+                        }
+                    }
+
+                }
+
+                Repeater {
+                    model: 7
+
+                    delegate: Action {
+                        required property int index
+                        property double a: midnight(now, -dates.offset - index)
+                        property var hit: found.find((e) => {
+                            return e.day === a && order.some((i) => {
+                                return cameras[i].id === e.id;
+                            });
+                        }) || entries.find((e) => {
+                            return !e.event && e.start < midnight(a, 1) && e.end > a && order.some((i) => {
+                                return cameras[i].id === e.id;
+                            });
+                        })
+
+                        Layout.fillWidth: true
+                        text: (hit ? "●   " : "") + date(a)
+                        primary: day === a
+                        onClicked: {
+                            day = a;
+                            dates.close();
+                            let first = hit ? (hit.stamp || hit.start) : a;
+                            seek(first >= a && first < nextDay ? first : a);
+                        }
+                    }
+
+                }
+
+                Action {
+                    Layout.fillWidth: true
+                    text: scanning ? "Stop checking" : "Check these days"
+                    enabled: order.length > 0
+                    onClicked: scanning ? stopScan() : scan()
+                }
+
+                Caption {
+                    text: "●  Confirmed footage in this view"
+                }
+
+            }
+
+            background: Rectangle {
+                color: panel
+                radius: 12
+                border.color: line
+            }
+
+        }
+
+        TextEdit {
+            id: copyField
+
+            visible: false
+        }
+
+        FileDialog {
+            id: save
+
+            title: active >= 0 ? "Export " + cameras[active].name : "Export"
+            fileMode: FileDialog.SaveFile
+            nameFilters: ["MP4 video (*.mp4)"]
+            defaultSuffix: "mp4"
+            onAccepted: {
+                enqueue(cameras[active], decodeURIComponent(selectedFile.toString().replace(/^file:\/\//, "")), markIn, markOut);
+            }
+        }
+
+        Rectangle {
+            visible: dragging >= 0
+            x: pointer.x + 10
+            y: pointer.y + 10
+            width: label.implicitWidth + 26
+            height: 34
+            radius: 6
+            color: accent
+
+            Txt {
+                id: label
+
+                anchors.centerIn: parent
+                color: panel
+                text: dragging >= 0 ? cameras[dragging].name : ""
+            }
+
+        }
+
+        Rectangle {
+            visible: !!notice
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: peek.visible ? peek.y - height - 8 : app.height - 225
+            width: message.implicitWidth + 28
+            height: 40
+            radius: 8
+            color: line
+
+            Txt {
+                id: message
+
+                anchors.centerIn: parent
+                text: notice
+            }
+
+        }
+
+    }
+
+    component Txt: Text {
+        color: ink
+        font.pixelSize: 14
+        textFormat: Text.PlainText
+        verticalAlignment: Text.AlignVCenter
+    }
+
+    component Caption: Txt {
+        color: muted
+        font.pixelSize: 12
+        font.weight: Font.Medium
+    }
+
+    component Action: Button {
+        id: ctrl
+
+        property bool primary: false
+        property bool flatStyle: false
+
+        hoverEnabled: true
+        implicitHeight: 34
+        leftPadding: 13
+        rightPadding: 13
+        opacity: enabled ? 1 : 0.42
+
+        contentItem: Txt {
+            text: ctrl.text
+            font.pixelSize: 13
+            font.weight: Font.DemiBold
+            color: ctrl.primary ? "#072b28" : ink
+            horizontalAlignment: Text.AlignHCenter
+        }
+
+        background: Rectangle {
+            radius: 7
+            color: ctrl.primary ? (ctrl.hovered ? "#8af5d9" : accent) : ctrl.hovered ? "#314054" : ctrl.flatStyle ? "transparent" : "#222d3c"
+            border.width: ctrl.activeFocus ? 1 : 0
+            border.color: accent
+        }
+
+    }
+
+    component Field: TextField {
+        Layout.fillWidth: true
+        implicitHeight: 40
+        padding: 11
+        color: ink
+        placeholderTextColor: muted
+        selectionColor: "#23796e"
+        onAccepted: app.login()
+
+        background: Rectangle {
+            radius: 7
+            color: "#101620"
+            border.color: parent.activeFocus ? accent : line
+        }
+
+    }
+
+    component Brand: Row {
+        spacing: 10
+
+        Rectangle {
+            width: 30
+            height: 30
+            radius: 8
+            color: accent
+
+            Grid {
+                anchors.centerIn: parent
+                columns: 2
+                spacing: 2
+
+                Repeater {
+                    model: 4
+
+                    Rectangle {
+                        width: 7
+                        height: 7
+                        radius: 1.5
+                        color: index === 3 ? "#278e80" : "#0b292a"
+                    }
+
+                }
+
+            }
+
+        }
+
+        Txt {
+            text: "QVR Play"
+            font.pixelSize: 19
+            font.weight: Font.DemiBold
+            height: 30
+        }
+
+    }
+
+}

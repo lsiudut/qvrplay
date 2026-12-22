@@ -1,0 +1,309 @@
+use crate::diagnostics::trace;
+use crate::{emit, qvr::Qvr};
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
+use std::{
+    ffi::c_void,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+unsafe extern "C" {
+    fn create_decoder(id: i32, va: bool, clock: *mut c_void) -> *mut c_void;
+    fn jpeg_preview(token: i32, data: *const u8, n: i32) -> bool;
+    fn create_preview(token: i32, va: bool, at: i64) -> *mut c_void;
+    fn finish_preview(d: *mut c_void) -> bool;
+    fn free_decoder(d: *mut c_void);
+    fn transport_stream(d: *mut c_void, data: *const u8, n: i32) -> bool;
+    fn frame_packet(d: *mut c_void, data: *const u8, n: i32, pts: i64, hevc: bool) -> bool;
+}
+struct Decoder(*mut c_void);
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        unsafe { free_decoder(self.0) }
+    }
+}
+pub fn preview_jpeg(token: i32, data: &[u8]) -> bool {
+    let Ok(len) = data.len().try_into() else {
+        return false;
+    };
+    unsafe { jpeg_preview(token, data.as_ptr(), len) }
+}
+
+// Feed individual QVR access units to the same codec bridge as playback.
+// No clip-sized staging buffer, and the decoder sees the original timestamps.
+pub fn preview_recording(
+    token: i32,
+    at: i64,
+    mut archive: crate::qvr::Archive<'_>,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let va = std::env::var_os("QVRPLAY_SOFTWARE").is_none();
+    let decoder = Decoder(unsafe { create_preview(token, va, at) });
+    let mut bytes = 0;
+    for preroll in 0..160 {
+        ensure!(!cancel.load(Ordering::Relaxed), "Cancelled");
+        let Some(f) = archive.next()? else { break };
+        bytes += f.bytes.len();
+        ensure!(
+            f.stamp.abs_diff(at) <= 10000 && bytes <= 12 << 20,
+            "No nearby frame"
+        );
+        ensure!(
+            unsafe {
+                frame_packet(
+                    decoder.0,
+                    f.bytes.as_ptr(),
+                    f.bytes.len() as i32,
+                    f.stamp,
+                    f.hevc,
+                )
+            },
+            "Preview decode failed"
+        );
+        if f.stamp >= at {
+            ensure!(unsafe { finish_preview(decoder.0) }, "No preview frame");
+            trace!("Preview from recording preroll={preroll}");
+            return Ok(());
+        }
+    }
+    bail!("No recording at this time")
+}
+
+pub type Cancel = Arc<AtomicBool>;
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+struct Clock {
+    id: i32,
+    cancel: Cancel,
+    live: bool,
+    anchor: Option<(i64, Instant)>,
+    label: String,
+    shown: bool,
+}
+// Called synchronously by the native decoder on this tile's worker.
+#[unsafe(no_mangle)]
+extern "C" fn pace(clock: *mut c_void, pts: i64, hw: bool) -> i32 {
+    let c = unsafe { &mut *clock.cast::<Clock>() };
+    let (base, t0) = *c.anchor.get_or_insert_with(|| (pts, Instant::now()));
+    loop {
+        if c.cancel.load(Ordering::Relaxed) {
+            return 0;
+        }
+        let delay = pts
+            .saturating_sub(base)
+            .saturating_sub(t0.elapsed().as_millis() as i64);
+        if c.live && !(-1500..=5000).contains(&delay) {
+            c.anchor = Some((pts, Instant::now()));
+            break;
+        }
+        if delay < -180 {
+            return 2;
+        }
+        if delay <= 0 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(delay.min(30) as u64));
+    }
+    if !c.shown {
+        trace!("decoded first frame job={} hardware={hw}", c.id);
+        emit(
+            json!({"type":"tile","token":c.id,"label":format!("{}  ·  {}",c.label,if hw{"VA-API"}else{"CPU"})}),
+        );
+        c.shown = true;
+    }
+    1
+}
+fn decoder(clock: &mut Clock) -> Decoder {
+    Decoder(unsafe {
+        create_decoder(
+            clock.id,
+            std::env::var_os("QVRPLAY_SOFTWARE").is_none(),
+            std::ptr::from_mut(clock).cast(),
+        )
+    })
+}
+pub fn watch(q: &Qvr, msg: &Value, cancel: Cancel) -> Result<()> {
+    let id = msg["id"].as_str().context("Camera missing")?;
+    let token = msg["token"].as_i64().unwrap_or_default() as i32;
+    let start = msg["start"].as_i64().unwrap_or_default();
+    let mut c = Clock {
+        id: token,
+        cancel,
+        live: start == 0,
+        anchor: None,
+        label: "Replay".into(),
+        shown: false,
+    };
+    #[cfg(feature = "smoke")]
+    if c.live && *crate::demo::ENABLED && std::env::var_os("QVRPLAY_BENCH").is_some() {
+        let size = if matches!(id, "demo0" | "demo2") {
+            "3840x2160"
+        } else {
+            "3072x2048"
+        };
+        c.label = size.into();
+        let data = std::fs::read(format!("target/benchmark/{size}.ts"))?;
+        let d = decoder(&mut c);
+        ensure!(
+            unsafe { transport_stream(d.0, data.as_ptr(), data.len().try_into()?) },
+            "Benchmark decode failed"
+        );
+        return Ok(());
+    }
+    if c.live {
+        let mut last = None;
+        for stream in (0..=u8::from(msg["sub"] == true)).rev() {
+            if c.cancel.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            c.label = if stream == 1 { "Sub" } else { "Main" }.into();
+            c.anchor = None;
+            c.shown = false;
+            trace!("live stream={stream}");
+            if !*crate::demo::ENABLED {
+                match direct(q, id, stream, &mut c) {
+                    Ok(()) => return Ok(()),
+                    Err(e) if c.shown => return Err(e),
+                    Err(e) => {
+                        if c.cancel.load(Ordering::Relaxed) {
+                            return Ok(());
+                        }
+                        trace!("Direct stream failed before first frame, falling back to HLS");
+                        c.anchor = None;
+                        if let Err(fallback) = live(q, id, stream, &mut c) {
+                            last = Some(anyhow::anyhow!("{e} · HLS: {fallback}"));
+                            continue;
+                        }
+                        return Ok(());
+                    }
+                }
+            }
+            match live(q, id, stream, &mut c) {
+                Ok(()) => return Ok(()),
+                Err(e) => last = Some(e),
+            }
+        }
+        return Err(last.unwrap());
+    }
+    let elapsed = (now() - msg["epoch"].as_i64().unwrap_or_else(now)).max(0);
+    c.anchor = Some((start + elapsed, Instant::now()));
+    let mut from = start;
+    let end = msg["end"].as_i64().context("Missing end time")?;
+    let fps = msg["fps"].as_i64().unwrap_or(25).max(1);
+    while from < end && !c.cancel.load(Ordering::Relaxed) {
+        // Each session can start at the preceding keyframe. Decode that
+        // pre-roll even if its timestamps overlap the previous session.
+        let d = decoder(&mut c);
+        let until = (from + 30_000).min(end);
+        trace!("replay interval_ms={}", until - from);
+        let mut a = q.archive(id, from, until, &c.cancel)?;
+        let mut count = 0;
+        while let Some(crate::qvr::Frame { stamp, bytes, hevc }) = a.next()? {
+            if c.cancel.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            let pts = if stamp.abs_diff(from) < 86_400_000 {
+                stamp
+            } else {
+                from + count * 1000 / fps
+            };
+            if count == 0 {
+                trace!(
+                    "replay first packet size={} timestamp_delta_ms={}",
+                    bytes.len(),
+                    pts.saturating_sub(from)
+                );
+            }
+            count += 1;
+            ensure!(
+                unsafe { frame_packet(d.0, bytes.as_ptr(), bytes.len() as i32, pts, hevc) },
+                "Recording decode failed"
+            );
+        }
+        trace!("replay packets={count}");
+        if count == 0 {
+            break;
+        }
+        unsafe {
+            frame_packet(d.0, std::ptr::null(), 0, 0, false);
+        }
+        from = until;
+    }
+    bail!(if c.shown {
+        "End of recording"
+    } else {
+        "No frames at this time"
+    })
+}
+fn direct(q: &Qvr, id: &str, stream: u8, c: &mut Clock) -> Result<()> {
+    let mut reader = q.direct(id, stream, &c.cancel)?;
+    let mut packets = crate::qvr::PacketReader::new("Live");
+    let d = decoder(c);
+    let began = Instant::now();
+    let mut first = true;
+    while !c.cancel.load(Ordering::Relaxed) {
+        ensure!(
+            c.shown || began.elapsed() < Duration::from_secs(12),
+            "Direct stream timed out before decoding video"
+        );
+        let Some(f) = packets.read(&mut reader)? else {
+            continue;
+        };
+        if first {
+            trace!("direct first packet size={} hevc={}", f.bytes.len(), f.hevc);
+            first = false
+        }
+        ensure!(
+            unsafe { frame_packet(d.0, f.bytes.as_ptr(), f.bytes.len() as i32, f.stamp, f.hevc) },
+            "Direct stream decode failed"
+        );
+    }
+    Ok(())
+}
+fn live(q: &Qvr, id: &str, stream: u8, c: &mut Clock) -> Result<()> {
+    let mut url = q.live(id, stream, &c.cancel)?;
+    let mut last = None;
+    let mut progress = Instant::now();
+    let began = progress;
+    let d = decoder(c);
+    while !c.cancel.load(Ordering::Relaxed) {
+        let list = q.playlist(&mut url, &c.cancel)?;
+        trace!("HLS segments={}", list.len());
+        let skip = if last.is_none() {
+            list.len().saturating_sub(2)
+        } else {
+            0
+        };
+        for (seq, url) in list.into_iter().skip(skip) {
+            if c.cancel.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            if last.is_some_and(|p| seq <= p) {
+                continue;
+            }
+            let data = q.segment(url, &c.cancel)?;
+            ensure!(
+                unsafe { transport_stream(d.0, data.as_ptr(), data.len() as i32) },
+                "Cannot decode live segment"
+            );
+            ensure!(
+                c.shown || began.elapsed() < Duration::from_secs(15),
+                "HLS packets arrived but no video was decoded"
+            );
+            last = Some(seq);
+            progress = Instant::now();
+        }
+        ensure!(progress.elapsed().as_secs() < 15, "Live playlist stalled");
+        thread::sleep(Duration::from_millis(350));
+    }
+    Ok(())
+}

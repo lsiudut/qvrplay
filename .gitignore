@@ -1,0 +1,17 @@
+/target
+
+# Local recorder settings, diagnostics and exported footage
+qvrplay.log*
+qvrplay-cameras.json
+recorders.json
+qvr-events.json
+*.mp4
+
+# Local credentials and alarm receiver keys
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx

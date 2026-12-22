@@ -1,0 +1,154 @@
+    Test.TestEvent {
+        id: pointerEvents
+    }
+
+    // Keep moving vertically within a single timestamp for longer than the
+    // debounce period. No timeline request should start until we stop.
+    property int hoverStarts: 0
+    onPreviewTokenChanged: {
+        if (previewToken && hoverRequest) {
+            hoverStarts++;
+            if (motion.running) {
+                console.error("Preview while pointer was moving");
+                Qt.exit(2);
+            }
+        }
+    }
+    Timer {
+        id: motion
+        property int step: 0
+        interval: 110
+        repeat: true
+        onTriggered: {
+            pointerEvents.mouseMove(track, track.width * 0.42, 40 + (++step), 1, Qt.NoButton, Qt.NoModifier);
+            if (step === 6) stop();
+        }
+    }
+
+    Connections {
+        function onEventReady(data) {
+            let e = JSON.parse(data);
+            if (e.type === "progress" && downloads[0] && e.token === downloads[0].token && !downloads[0].done)
+                cancelDownload(downloads[0]);
+
+        }
+
+        target: backend
+    }
+
+    Timer {
+        property int stage: -2
+        property string dir: OUTPUT_DIR
+
+        function check(ok, label) {
+            if (!ok) {
+                console.error("FAIL", label, failure, notice);
+                Qt.exit(2);
+            }
+        }
+
+        interval: 1700
+        repeat: true
+        running: true
+        onTriggered: {
+            if (stage === -2) {
+                setRecents([{host: "alpha.invalid", user: "viewer"}, {host: "beta.invalid:8443", user: "operator", parallel: 2}]);
+                check(parallelRequests === 4 && host.text === "alpha.invalid" && user.text === "viewer" && !password.text, "Recent prefill");
+                password.text = "discard";
+                Qt.callLater(() => pointerEvents.mouseClick(recentButton, 25, 16, Qt.LeftButton, Qt.NoModifier, 1));
+                stage++;
+                return;
+            }
+            if (stage === -1) {
+                check(recentMenu.opened, "Recorder dropdown");
+                recentList.grabToImage((image) => {
+                    check(image.saveToFile(dir + "/recent.png"), "Recorder menu screenshot");
+                    pointerEvents.mouseClick(recentList, 56, 76, Qt.LeftButton, Qt.NoModifier, 1);
+                    check(parallelRequests === 2 && host.text === "beta.invalid:8443" && user.text === "operator" && !password.text, "Choose recorder");
+                    setRecents([], "beta.invalid:8443");
+                    check(!user.text && !host.text && !password.text, "Forget recorder");
+                    scene.grabToImage((r) => {
+                        check(r.saveToFile(dir + "/login.png"), "Login screenshot");
+                        host.text = "demo.invalid";
+                        user.text = "Demo";
+                        password.text = "demo";
+                        parallelRequests = 1; // Four video sinks must work even with a single slot.
+                        login();
+                    });
+                });
+                stage++;
+                return ;
+            }
+            check(connected && tiles.count === 4, "Login");
+            if (stage === 0 || stage === 2) {
+                for (let i = 0; i < tiles.count; i++) {
+                    let tile = tiles.itemAt(i);
+                    check(tile.hasFrame && tile.mode.startsWith(stage === 0 ? "Sub" : "Replay"), "Tile " + i + " " + tile.mode + " " + tile.status);
+                }
+                let path = dir + (stage === 0 ? "/live.png" : "/replay.png");
+                scene.grabToImage((r) => {
+                    return check(r.saveToFile(path), "Screenshot");
+                });
+            }
+            if (stage === 0)
+                drawer = "Alerts";
+
+            if (stage === 1) {
+                check(alertRows.length && alertList.itemAtIndex(0).previewLoaded, "Alarm thumbnail");
+                scene.grabToImage((r) => {
+                    return check(r.saveToFile(dir + "/alerts.png"), "Alerts screenshot");
+                });
+                select(0, 2);
+                playAlert(alertRows[0]);
+                check(app.start === alertRows[0].start, "Alarm seek");
+                if (now - day < 120000)
+                    day = midnight(now, -1);
+
+                let eventTime = Math.min(now - 65000, nextDay - 120000);
+                markAlert({
+                    "id": cameras[0].id,
+                    "start": eventTime
+                });
+                check(active === 0 && markIn === Math.max(day, eventTime - 10000) && markOut === eventTime + 20000, "Clip selection");
+                jump(-10);
+                check(app.start === Math.max(day, eventTime - 10000), "Skip back");
+                jump(10);
+                check(app.start === eventTime, "Skip forward");
+                motion.start();
+                check(pointerEvents.mouseMove(track, track.width * 0.42, 40, 1, Qt.NoButton, Qt.NoModifier), "Hover");
+            }
+            if (stage === 2) {
+                check(order[2] === 0, "Reorder");
+                check(hoverStarts === 1 && peek.visible && timelineImage.status === Image.Ready && app.start === markIn + 10000, "Preview without seeking");
+                enqueue(cameras[1], dir + "/running.mp4", now - 180000, now);
+                enqueue(cameras[2], dir + "/queued.mp4", now - 10000, now);
+                cancelDownload(downloads[1]);
+                enqueue(cameras[0], dir + "/clip.mp4", Math.floor(now - 5000), Math.floor(now));
+            }
+            if (stage === 3) {
+                check(downloads[0].status === "Cancelled" && downloads[1].status === "Cancelled" && downloads[2].status === "Saved", "Queue");
+                check(transfers.itemAtIndex(0).displayedStatus.startsWith("Cancelled") && transfers.itemAtIndex(2).displayedStatus.startsWith("Saved"), "Visible download state");
+                scene.grabToImage((r) => {
+                    check(r.saveToFile(dir + "/downloads.png"), "Downloads screenshot");
+                    seek(0);
+                    fullscreen(0);
+                });
+                check(notice === "MP4 saved", "Export");
+                app.pause();
+                check(pausedAt > 0, "Pause");
+            }
+            if (stage === 4) {
+                check(solo === 0 && !tiles.itemAt(1).watching && tiles.itemAt(0).mode.startsWith("Main"), "Full screen");
+                fullscreen(0);
+                dates.open();
+                scan();
+            }
+            if (stage === 5) {
+                check(found.length > 0, "Recording scan");
+                Qt.quit();
+            }
+            stage++;
+        }
+    }
+
+}

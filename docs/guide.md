@@ -1,0 +1,148 @@
+# QVR Play user guide
+
+[Back to the README](../README.md)
+
+Experimental Linux desktop viewer for **QNAP QVR Pro**. Rust owns the recorder client, stream workers, playback clock, clip export, and optional alarm receiver. Qt 6 Quick provides the UI. A C++ bridge connects Qt video sinks and FFmpeg's decoder API. The Qt and FFmpeg dependencies are dynamic. This is an independent client, with no QNAP software required on the desktop.
+
+## Run
+
+Build prerequisites on Arch Linux include Rust with Cargo, a C++17 compiler, pkgconf, qt6-base, qt6-declarative, qt6-multimedia, qt6-multimedia-ffmpeg and ffmpeg. Install the VA-API driver for your GPU. The build looks up moc with qmake6 and libraries with pkg-config. The frame buffer API requires Qt 6.8 or later.
+
+```sh
+cargo build --release --locked
+target/release/qvrplay --demo
+target/release/qvrplay
+```
+
+The demo is offline. It synthesizes moving test cards with FFmpeg's libx264 encoder and serves the same short loop on four virtual channels. Camera names, activity and availability are simulated. Exit the demo process and launch normally for a real connection.
+
+![QVR Play login window with the recorder address, username and parallel request limit](login.png)
+
+Enter a NAS hostname or IP, optionally followed by the HTTPS port, such as `192.0.2.20:443`. Use a QVR account with viewing and playback permissions. Only single-step password login is implemented. No password is saved. The default **Allow untrusted certificates** setting encrypts traffic but does not authenticate the recorder. An active intermediary could steal the credentials and video. Use this setting only on a trusted network. Clear the checkbox for certificate verification. All client requests require HTTPS. Redirects, proxies and cross-origin media are disabled. Session IDs may appear in NAS access logs. Disconnect drops the client session locally.
+
+The login screen remembers the eight most recently used recorders. After a successful connection the viewer saves the address, username and any custom request limit in `~/.cache/qvrplay/recorders.json` (or under `$XDG_CACHE_HOME` if set). Signing in to the same hostname or IP again replaces its username and port. The latest pair is filled in on startup. Choose **Recent** to switch, or use **×** beside a recorder to forget it. Selecting another recorder clears the password field. The offline demo leaves this history alone.
+
+**Parallel requests** sets the recorder connection’s HTTP concurrency limit from 1 to 16, with a default of 4. If the recorder frequently returns HTTP 503, try 2. Playback session cleanup has first priority, followed by playback and exports, then background work. Live and replay streams release their slots after startup, so the limit does not restrict the number of tiles. HTTP 429 and 503 pause the pool. Foreground GETs retry up to twice with backoff. The debug log records slot usage, queue waits and cooldowns.
+
+## Viewer accounts and diagnostics
+
+The camera discovery API can return HTTP 403 even when a user may watch specific cameras. [Home Assistant documents](https://www.home-assistant.io/integrations/qvr_pro/) a separate Surveillance Management privilege. To use a viewer account without changing privileges, put a private `qvrplay-cameras.json` in the working directory or point `QVRPLAY_CAMERAS` at a file. The file is matched against the HTTPS origin and exact username. Each camera still needs the recorder’s authorization. Only include GUIDs for channels granted to that user. The example uses placeholders.
+
+```json
+{
+  "host": "nas.example.com",
+  "user": "viewer",
+  "datas": [
+    {"guid":"CHANNEL_GUID","name":"Entrance","streams":2,"frame_rate_setting":20}
+  ]
+}
+```
+
+Keep this file private. It contains channel identifiers and labels. Do not put credentials in it. The player reads the local list before discovery for a matching login. It does not read other clients’ files.
+
+Run `target/release/qvrplay --debug` from the project directory to append diagnostics to `qvrplay.log`. Use `tail -f qvrplay.log` while reproducing a problem. Logging is off by default. This trace excludes credentials, session IDs, URLs, camera names and video images. Qt and FFmpeg can independently write to the terminal.
+
+Follow one `ThreadId` to see the request status, numeric QVR code and first decoded frame. For direct live streams and binary replay, the first six packets include the four-character type (`fourcc`), additional header length (`extra`) and declared packet size (`size`) in bytes. An unknown packet also logs the preceding packet’s type and lengths. This helps identify a framing error before the decoder receives video.
+
+## Viewer
+
+- Click cameras or drag them into the grid. Drag a tile to swap positions. Click a tile to make it the active export camera. The highlighted border identifies it.
+- Double-click a tile or use F11 to enter single-camera full screen. Escape restores the grid. Scroll over video to zoom up to 8× and drag to pan. Zoom out to rearrange.
+- A live tile smaller than 850 × 600 physical pixels requests stream 1. Larger or magnified tiles request stream 0. If the substream fails, the client tries the main stream. A tile reports VA-API only after actual hardware decoding. Set `QVRPLAY_SOFTWARE=1` to skip hardware initialization.
+- Click the timeline to seek all visible cameras to a common wall-clock time. Space pauses or resumes replay. **J** jumps back ten seconds, including from live video. **L** jumps ahead ten seconds and returns to live at the current time. Live returns to today. Dates use the desktop's local timezone and actual midnight boundaries.
+- Open the date picker and choose **Check these days** to test a week. This sequentially opens a playback session, reads the first available packet, and closes it. A dot means at least one selected camera returned footage or has a recording interval in the external index. No dot means unconfirmed. Browsing remains possible if the NAS refuses long queries. A scan can load the recorder, so it only runs on request.
+- Hover over the timeline to preview the active camera without seeking. Hold the pointer still for half a second to request a frame. Moving it again cancels queued preview work. Timeline and alert previews share a single worker slot and start at most once per second. A preview served from the in-memory cache needs no recorder request. Scroll on the timeline for finer time selection. Drag a range from either end and choose **Export MP4**. Save to a new local filename. Export copies H.264 or HEVC without audio or transcoding. Timing assumes the camera's configured frame rate. Gaps, pre-roll and variable frame rates can affect clip duration. Keep the application open until saving completes.
+
+## Downloads
+
+**Export MP4** opens the Downloads panel. Keep watching or queue more clips from other cameras. The header shows the number of pending clips and the current percentage even with the panel closed. The queue runs one transfer at a time to limit recorder load. Progress tracks recording timestamps through the requested range. The byte counter measures compressed video received, so it can differ from the final file size.
+
+Cancel an active or queued item, retry a failed or cancelled item, or open a saved file’s folder. **Clear finished** removes rows from this session’s list and leaves files alone. Each file is written to a temporary file next to the destination and published only after FFmpeg finishes successfully. Exports never replace existing files. Closing with unfinished jobs asks whether to cancel them. A blocked recorder request can remain open until its next read or timeout after local cancellation.
+
+## Alerts
+
+Open **Alerts** on the right to see surveillance events for the timeline day, newest first. **All cameras** toggles the filter to **In grid**. Select an alert to add its camera if needed and seek all visible cameras to that time. Choose **Clip** on a card to zoom to a two-minute window and mark ten seconds before and twenty seconds after the alert. The range is limited to the selected day and the footage time up to now. Use **Export MP4** to save it. The viewer fetches 50 log entries at a time. **Load older alerts** fills in older entries and their orange timeline markers. Today’s list refreshes every ten seconds. The five-second marks indicate event times, not measured durations.
+
+Visible rows request timestamped JPEGs. Qt decodes and scales these in memory. If snapshots are unavailable, the viewer feeds recorded packets directly to libavcodec and scales the first decoded frame at or after the requested timestamp. With VA-API, only that frame is downloaded from the GPU. Alerts and timeline previews share an in-memory cache of up to 80 images, each at most 256 × 144 pixels. The FFmpeg executable is used for generating demo footage and saving MP4 exports. A log entry can outlive its footage. In that case the panel shows **No preview**.
+
+Without log access, **Find next alarm recording** requests the first alarm-only playback frame for the active camera. Each subsequent click advances the search by at least a minute. This can skip nearby alarms or find another part of a long recording. The external event index below also works without log privileges.
+
+## Optional alarm receiver
+
+QNAP describes event rules that invoke an action URL in the [developer portal](https://www.qnap.com/en/solution/qvr-developer). This optional receiver records **new notifications**. It does not retrieve the NAS's historical event database.
+
+Run the receiver separately with its own writable absolute index path. Replace the example bind address with the receiver’s LAN address. Use a PEM certificate chain and key for a hostname reachable from the NAS. Restrict incoming connections to your recorder on a trusted LAN. Do not publish this port on the internet. This simple listener processes one request at a time. The URL contains a secret, so keep it out of shared logs.
+
+```sh
+export QVRPLAY_INDEX="$HOME/qvr-events.json"
+export QVRPLAY_BIND="192.0.2.30:9443"
+export QVRPLAY_CERT="$HOME/receiver-chain.pem"
+export QVRPLAY_KEY="$HOME/receiver-key.pem"
+export QVRPLAY_SECRET="$(openssl rand -hex 32)"
+target/release/qvrplay --events
+```
+
+Keep the secret stable between launches. In QVR Pro, create a per-camera event rule with an HTTPS GET action pointing to `https://receiver.example.com:9443/alarm/SECRET/GUID`. Substitute the secret and camera GUID. Right-click a camera in the sidebar to copy its GUID. The recorder must support HTTPS actions and accept the receiver certificate. Start the viewer with the same index path in another terminal.
+
+```sh
+QVRPLAY_INDEX="$HOME/qvr-events.json" target/release/qvrplay
+```
+
+The receiver keeps the latest 10,000 notices with receipt times and five-second markers. Orange marks indicate events. A fresh event briefly flashes the corresponding live tile. The viewer rereads the file every 2.5 seconds. An external exporter may instead supply an array of intervals using Unix milliseconds. Use one index per recorder and only one writer. An example with a recording and an event follows.
+
+```json
+[
+  {"id":"CAMERA_GUID","start":1770000000000,"end":1770003600000},
+  {"id":"CAMERA_GUID","start":1770000300000,"end":1770000305000,"event":true}
+]
+```
+
+## Protocol notes and compatibility limits
+
+The [QNAP developer portal](https://www.qnap.com/en/solution/qvr-developer) describes the API and provides an application route. The [QVR Pro API 1.2 specification](https://download.qnap.com/Surveillance/QVRProAPI/qvr_pro_api_1.2.0-20210106.yaml) describes streaming and replay.
+
+| Operation | Evidence and assumptions |
+| --- | --- |
+| Login | Form POST to `/cgi-bin/authLogin.cgi` with user, Base64 password and serviceKey. Parse authSid from XML. See [QTS POST example](https://github.com/yacchi/pve-qnap-plugin/blob/main/docs/qnap-api.md). |
+| Cameras and live streams | Use `/qvrpro/camera/list` for discovery, then `/qvrpro/streaming/getstream.cgi` for authenticated direct HTTPS video. Despite an image/jpeg response type the server sends binary packets after a numeric status line. The 56-byte headers carry a packet type and timestamp in milliseconds. Some recorders include the additional header in the declared size for q264, q265 and interleaved G711 packets. A G711 packet with `extra=8 size=2008` occupies 56 + 2008 bytes in both live and replay. Audio is skipped. QVR HLS sharing is an H.264 fallback using same-origin HTTPS MPEG-TS segments. |
+| Replay | Use `/qvrpro/apis/qplay.cgi` with open, timecontrol disabled, play, get and close. A successful open alone did not start playback. Request source frames without GOP download mode. Decode keyframe pre-roll and pace 30-second chunks with the shared clock. Late frames are dropped. Older q264 envelopes are also recognized. |
+| Calendar and events | Probing confirms a day and can mark its first returned timestamp. It cannot infer continuous coverage. Complete colored recording lanes require an interval index. The surveillance log uses `/qvrpro/logs/logs` with `log_type=3`, camera GUIDs and millisecond bounds. Firmware returned `items`, `global_channel_id` and `UTC_time`. Timestamped snapshots use `/qvrpro/camera/snapshot/{guid}` with `image_ts`. Alarm replay uses `recording_type=1`. |
+
+## Video performance
+
+On Linux with Qt 6.12, an OpenGL/EGL scene graph and suitable VA-API drivers, the decoder exports surfaces as DMA-BUFs. Qt imports these as textures, avoiding a full-frame download, CPU pixel conversion and upload on each frame. This path is detected at build time using the matching Qt 6.12 private development headers. Rebuild when changing Qt versions. Set `QVRPLAY_NO_PRIVATE_QT=1` during the build to use only public Qt APIs.
+
+At runtime the viewer falls back to system memory if export or texture import fails. Qt can share the decoder's existing YUV420P, NV12 and P010 buffers by reference. For other pixel formats the player still uses FFmpeg for conversion. The software scene graph uses a CPU image fallback.
+
+- Run `target/release/qvrplay --debug` and look for `hardware=true` (VA-API decode) and `dmabuf=true` (GPU texture import) with the same job number in `qvrplay.log`.
+- For display issues try `QVRPLAY_NO_DMABUF=1 target/release/qvrplay` to keep hardware decoding with memory transfers.
+- To disable VA-API entirely, use `QVRPLAY_SOFTWARE=1 target/release/qvrplay`.
+
+### Repeatable GPU benchmark
+
+Use the normal desktop session with the window visible. These commands create two short synthetic HEVC files under `target/benchmark`, build the test-enabled executable and show a four-tile window for about 12 seconds. No credentials or NAS connection are needed. The test requires FFmpeg with libx265 and Python 3 on Linux.
+
+```sh
+sh tests/prepare-benchmark.sh
+cargo build --release --locked --features smoke
+QVRPLAY_VIDEO_STATS=1 python3 tests/benchmark.py
+QVRPLAY_NO_DMABUF=1 python3 tests/benchmark.py
+```
+
+The benchmark uses two independent 3840 × 2160 decoders and two 3072 × 2048 decoders at 20 fps each. It samples viewer CPU time over eight seconds after warm-up, counting a fully busy logical CPU as 100%. Frame counts measure delivery to Qt video sinks. Network processing and compositor CPU time are excluded. The test saves a synthetic preview to `target/benchmark/grid.png`.
+
+Compare CPU usage at the same delivered frame rate. Disabling DMA-BUF still allows VA-API decoding, so this comparison measures the cost of moving decoded frames into system memory.
+
+Windows and macOS builds and other QVR editions are untested.
+
+## Verification
+
+```sh
+cargo test --locked
+cargo clippy --all-targets --all-features -- -D warnings
+tests/smoke.sh
+```
+
+The smoke test runs Qt offscreen with the QtTest QML module. It checks four live video sinks, grid reordering, synchronized replay mode, full screen, recording scans, alert and timeline previews, clip selection, keyboard navigation, cancellation and queue progression, and an MP4 checked by ffprobe. It prints a temporary directory with screenshots and the clip. This fixture substitutes HTTP response bodies in-process, so it cannot validate TLS, endpoint compatibility or the alarm listener's networking.
+
+For a real recorder test, first verify camera enumeration and one main stream. Shrink the window to exercise the substream. Check VA-API on a supported device, then compare simultaneous replay of an identifiable event across two cameras and inspect a short exported clip. If a request fails, useful diagnostics include the QVR Pro and QTS versions, the operation, HTTP status, and redacted field names. Keep credentials, session IDs, signed media URLs, camera addresses and actual footage private.

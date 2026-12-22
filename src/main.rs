@@ -1,0 +1,266 @@
+mod diagnostics;
+use diagnostics::trace;
+mod demo;
+mod downloads;
+mod events;
+mod media;
+mod qvr;
+mod recent;
+use media::Cancel;
+use qvr::Qvr;
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, VecDeque},
+    ffi::{CStr, CString, c_char},
+    sync::{Arc, LazyLock, Mutex, atomic::Ordering},
+    thread,
+};
+
+#[derive(Default)]
+struct State {
+    q: Option<Arc<Qvr>>,
+    jobs: HashMap<i64, Cancel>,
+}
+static STATE: LazyLock<Mutex<State>> = LazyLock::new(Default::default);
+static EVENTS: Mutex<VecDeque<CString>> = Mutex::new(VecDeque::new());
+fn emit(v: Value) {
+    EVENTS
+        .lock()
+        .unwrap()
+        .push_back(CString::new(v.to_string()).unwrap())
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn poll_event() -> *mut c_char {
+    EVENTS
+        .lock()
+        .unwrap()
+        .pop_front()
+        .map_or(std::ptr::null_mut(), CString::into_raw)
+}
+#[unsafe(no_mangle)]
+extern "C" fn release_event(s: *mut c_char) {
+    unsafe { drop(CString::from_raw(s)) }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn request(s: *const c_char) {
+    let Ok(m) = serde_json::from_slice::<Value>(unsafe { CStr::from_ptr(s) }.to_bytes()) else {
+        return;
+    };
+    let mut state = STATE.lock().unwrap();
+    let token = m["token"].as_i64().unwrap_or_default();
+    match m["op"].as_str().unwrap_or("") {
+        "login" => {
+            thread::spawn(move || {
+                let field = |k: &str| m[k].as_str().unwrap_or("");
+                trace!("login verify_certificate={}", m["allow"] != true);
+                let limit = m["parallel"].as_u64().unwrap_or(4).clamp(1, 16) as usize;
+                trace!("HTTP pool limit={limit}");
+                let result = Qvr::login(
+                    field("host"),
+                    field("user"),
+                    field("password"),
+                    m["allow"] == true,
+                    limit,
+                );
+                let host = field("host").to_owned();
+                let user = field("user").to_owned();
+                drop(m);
+                match result {
+                    Ok((q, cams)) => {
+                        trace!("login successful cameras={}", cams.len());
+                        STATE.lock().unwrap().q = Some(Arc::new(q));
+                        if let Some(dir) = recent::directory() {
+                            match recent::update(&dir, &host, Some((&user, limit))) {
+                                Ok(rows) => emit(json!({"type":"recent","rows":rows})),
+                                Err(_) => trace!("Could not save recent recorders"),
+                            }
+                        }
+                        emit(json!({"type":"connected","cams":cams}));
+                    }
+                    Err(e) => {
+                        trace!("login or camera discovery failed");
+                        emit(json!({"type":"failed","error":e.to_string()}))
+                    }
+                }
+            });
+        }
+        "forget" => {
+            if let (Some(dir), Some(host)) = (recent::directory(), m["host"].as_str()) {
+                match recent::update(&dir, host, None) {
+                    Ok(rows) => emit(json!({"type":"recent","rows":rows,"forgot":host})),
+                    Err(_) => {
+                        emit(json!({"type":"failed","error":"Could not update recent recorders."}))
+                    }
+                }
+            }
+        }
+        "stop" => {
+            if let Some(c) = state.jobs.remove(&token) {
+                trace!("cancel job={token}");
+                c.store(true, Ordering::Relaxed)
+            }
+        }
+        "logout" => {
+            for (_, c) in state.jobs.drain() {
+                c.store(true, Ordering::Relaxed)
+            }
+            state.q = None;
+        }
+        "watch" => {
+            let Some(q) = state.q.clone() else { return };
+            let cancel = Cancel::default();
+            state.jobs.insert(token, cancel.clone());
+            thread::spawn(move || {
+                trace!("watch job={token}");
+                if let Err(e) = media::watch(&q, &m, cancel.clone())
+                    && !cancel.load(Ordering::Relaxed)
+                {
+                    trace!("watch failed job={token}");
+                    emit(json!({"type":"tile","token":token,"error":e.to_string()}))
+                }
+                STATE.lock().unwrap().jobs.remove(&token);
+            });
+        }
+        "export" => {
+            let Some(q) = state.q.clone() else { return };
+            let cancel = Cancel::default();
+            state.jobs.insert(token, cancel.clone());
+            thread::spawn(move || {
+                trace!("export job={token}");
+                let result = downloads::export(q, &m, &cancel);
+                STATE.lock().unwrap().jobs.remove(&token);
+                let (status, error) = match result {
+                    Ok(()) => ("Saved", String::new()),
+                    Err(_) if cancel.load(Ordering::Relaxed) => ("Cancelled", String::new()),
+                    Err(e) => ("Failed", e.to_string()),
+                };
+                trace!("export job={token} status={status}");
+                emit(json!({"type":"export","token":token,"status":status,"error":error}));
+            });
+        }
+        "alerts" | "alarm" | "thumbnail" => {
+            let Some(q) = state.q.clone() else { return };
+            let cancel = Cancel::default();
+            if m["op"] == "thumbnail" {
+                state.jobs.insert(token, cancel.clone());
+            }
+            thread::spawn(move || {
+                let kind = m["op"].as_str().unwrap();
+                let result = match kind {
+                    "thumbnail" => q
+                        .thumbnail(token as i32, &m, &cancel)
+                        .map(|_| json!({"ready":true})),
+                    "alarm" => q.alarm(&m),
+                    _ => q.alerts(&m),
+                };
+                if kind == "thumbnail" {
+                    STATE.lock().unwrap().jobs.remove(&token);
+                }
+                let mut event = result.unwrap_or_else(|e| json!({"error":e.to_string()}));
+                if kind == "thumbnail" && event["ready"] != true {
+                    event["retryMs"] = json!(q.preview_delay().as_millis());
+                }
+                event["type"] = json!(kind);
+                event["token"] = json!(token);
+                emit(event)
+            });
+        }
+        "index" => {
+            if *demo::ENABLED {
+                demo::index(token)
+            } else if let Some(path) = std::env::var_os("QVRPLAY_INDEX") {
+                thread::spawn(move || {
+                    if let Ok(data) = std::fs::read(path)
+                        && let Ok(v) = serde_json::from_slice::<Vec<Value>>(&data)
+                    {
+                        emit(json!({"type":"index","token":token,"entries":v}));
+                    }
+                });
+            }
+        }
+        "scan" => {
+            let Some(q) = state.q.clone() else { return };
+            let cancel = Cancel::default();
+            state.jobs.insert(token, cancel.clone());
+            thread::spawn(move || {
+                trace!("scan job={token}");
+                if let (Some(days), Some(ids)) = (m["days"].as_array(), m["ids"].as_array()) {
+                    for day in days {
+                        let (Some(a), Some(b)) = (day[0].as_i64(), day[1].as_i64()) else {
+                            continue;
+                        };
+                        for id in ids.iter().filter_map(Value::as_str) {
+                            if cancel.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            if let Ok(mut r) = q.background_archive(id, a, b, &cancel)
+                                && let Ok(Some(frame)) = r.next()
+                            {
+                                emit(
+                                    json!({"type":"found","token":token,"day":a,"stamp":frame.stamp,"id":id}),
+                                );
+                                break;
+                            }
+                        }
+                    }
+                }
+                STATE.lock().unwrap().jobs.remove(&token);
+                emit(json!({"type":"scanned","token":token}));
+            });
+        }
+        _ => {}
+    }
+}
+unsafe extern "C" {
+    fn run_ui(qml: *const c_char) -> i32;
+}
+fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--events") {
+        if let Err(e) = events::serve() {
+            eprintln!("{e:#}");
+            std::process::exit(1)
+        }
+        return;
+    }
+    diagnostics::init();
+    if let Some(dir) = recent::directory()
+        && let Ok(rows) = recent::load(&dir)
+    {
+        emit(json!({"type":"recent","rows":rows}));
+    }
+    let source = include_str!("../ui/Main.qml");
+    #[cfg(feature = "smoke")]
+    let source = if let (true, Ok(dir)) = (*demo::ENABLED, std::env::var("QVRPLAY_SMOKE_DIR")) {
+        String::from("import QtTest as Test\n")
+            + source.trim_end().strip_suffix('}').unwrap()
+            + &include_str!("../tests/smoke.qml").replace("OUTPUT_DIR", &json!(dir).to_string())
+    } else if *demo::ENABLED && std::env::var_os("QVRPLAY_BENCH").is_some() {
+        source.trim_end().strip_suffix('}').unwrap().replace(
+            "id: tile\n",
+            "id: tile\n readonly property var sinkForTest: video.videoSink\n",
+        ) + include_str!("../tests/benchmark.qml")
+    } else {
+        source.to_owned()
+    };
+    if *demo::ENABLED && !(cfg!(feature = "smoke") && std::env::var("QVRPLAY_SMOKE_DIR").is_ok()) {
+        emit(json!({"type":"demo"}));
+    }
+    #[cfg(feature = "smoke")]
+    let source = if std::env::var_os("QVRPLAY_PROBE").is_some() && !*demo::ENABLED {
+        let mut credentials: Value =
+            serde_json::from_reader(std::io::stdin()).expect("Expected JSON on stdin");
+        credentials["type"] = json!("probe");
+        emit(credentials);
+        source.trim_end().strip_suffix('}').unwrap().replace(
+            "id: tile\n",
+            "id: tile\n readonly property var sinkForTest: video.videoSink\n",
+        ) + include_str!("../tests/recorder.qml")
+    } else {
+        source
+    };
+    let qml = CString::new(source).unwrap();
+    let status = unsafe { run_ui(qml.as_ptr()) };
+    std::process::exit(status)
+}
