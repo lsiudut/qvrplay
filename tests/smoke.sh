@@ -4,7 +4,8 @@ dir=$(mktemp -d)
 export QT_FORCE_STDERR_LOGGING=1 QT_QPA_PLATFORM=offscreen:configfile=tests/screen.json QT_QUICK_BACKEND=software QVRPLAY_SMOKE_DIR="$dir"
 echo "Smoke test output in $dir"
 cargo build --features smoke
-timeout 20 target/debug/qvrplay --demo
+# Keep the player independent of tools on PATH. Only the test uses ffprobe.
+timeout 20 env PATH="$dir" target/debug/qvrplay --demo
 test -s "$dir/live.png" && test -s "$dir/replay.png"
 test "$(ffprobe -v error -show_entries stream=codec_name,duration -of csv=p=0 "$dir/clip.mp4")" = h264,5.000000
 test -s "$dir/alerts.png" && test -s "$dir/downloads.png"

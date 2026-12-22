@@ -4,6 +4,7 @@ mod demo;
 mod downloads;
 mod events;
 mod media;
+mod mux;
 mod qvr;
 mod recent;
 use media::Cancel;

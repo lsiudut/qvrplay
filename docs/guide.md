@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md)
 
-Experimental Linux desktop viewer for **QNAP QVR Pro**. Rust owns the recorder client, stream workers, playback clock, clip export, and optional alarm receiver. Qt 6 Quick provides the UI. A C++ bridge connects Qt video sinks and FFmpeg's decoder API. The Qt and FFmpeg dependencies are dynamic. This is an independent client, with no QNAP software required on the desktop.
+Experimental Linux desktop viewer for **QNAP QVR Pro**. Rust owns the recorder client, stream workers, playback clock, clip export, and optional alarm receiver. Qt 6 Quick provides the UI. A C++ bridge connects Qt video sinks to libavcodec and packages compressed video with libavformat. The Qt and FFmpeg dependencies are dynamic. This is an independent client, with no QNAP software required on the desktop.
 
 ## Run
 
@@ -14,7 +14,7 @@ target/release/qvrplay --demo
 target/release/qvrplay
 ```
 
-The demo is offline. It synthesizes moving test cards with FFmpeg's libx264 encoder and serves the same short loop on four virtual channels. Camera names, activity and availability are simulated. Exit the demo process and launch normally for a real connection.
+The demo is offline. Four virtual channels play the same two-second H.264 test pattern embedded in the executable. The player packages it as MPEG-TS in memory for live view and reuses the original frames for replay. No encoder is required. Camera names, activity and availability are simulated. Exit the demo process and launch normally for a real connection.
 
 ![QVR Play login window with the recorder address, username and parallel request limit](login.png)
 
@@ -57,13 +57,13 @@ Follow one `ThreadId` to see the request status, numeric QVR code and first deco
 
 **Export MP4** opens the Downloads panel. Keep watching or queue more clips from other cameras. The header shows the number of pending clips and the current percentage even with the panel closed. The queue runs one transfer at a time to limit recorder load. Progress tracks recording timestamps through the requested range. The byte counter measures compressed video received, so it can differ from the final file size.
 
-Cancel an active or queued item, retry a failed or cancelled item, or open a saved file’s folder. **Clear finished** removes rows from this session’s list and leaves files alone. Each file is written to a temporary file next to the destination and published only after FFmpeg finishes successfully. Exports never replace existing files. Closing with unfinished jobs asks whether to cancel them. A blocked recorder request can remain open until its next read or timeout after local cancellation.
+Cancel an active or queued item, retry a failed or cancelled item, or open a saved file’s folder. **Clear finished** removes rows from this session’s list and leaves files alone. Each file is written to a temporary file next to the destination and published only after libavformat finishes writing the MP4 container successfully. Exports never replace existing files. Closing with unfinished jobs asks whether to cancel them. A blocked recorder request can remain open until its next read or timeout after local cancellation.
 
 ## Alerts
 
 Open **Alerts** on the right to see surveillance events for the timeline day, newest first. **All cameras** toggles the filter to **In grid**. Select an alert to add its camera if needed and seek all visible cameras to that time. Choose **Clip** on a card to zoom to a two-minute window and mark ten seconds before and twenty seconds after the alert. The range is limited to the selected day and the footage time up to now. Use **Export MP4** to save it. The viewer fetches 50 log entries at a time. **Load older alerts** fills in older entries and their orange timeline markers. Today’s list refreshes every ten seconds. The five-second marks indicate event times, not measured durations.
 
-Visible rows request timestamped JPEGs. Qt decodes and scales these in memory. If snapshots are unavailable, the viewer feeds recorded packets directly to libavcodec and scales the first decoded frame at or after the requested timestamp. With VA-API, only that frame is downloaded from the GPU. Alerts and timeline previews share an in-memory cache of up to 80 images, each at most 256 × 144 pixels. The FFmpeg executable is used for generating demo footage and saving MP4 exports. A log entry can outlive its footage. In that case the panel shows **No preview**.
+Visible rows request timestamped JPEGs. Qt decodes and scales these in memory. If snapshots are unavailable, the viewer feeds recorded packets directly to libavcodec and scales the first decoded frame at or after the requested timestamp. With VA-API, only that frame is downloaded from the GPU. Alerts and timeline previews share an in-memory cache of up to 80 images, each at most 256 × 144 pixels. The player uses FFmpeg libraries in-process for playback, previews, the offline demo and MP4 export. A log entry can outlive its footage. In that case the panel shows **No preview**.
 
 Without log access, **Find next alarm recording** requests the first alarm-only playback frame for the active camera. Each subsequent click advances the search by at least a minute. This can skip nearby alarms or find another part of a long recording. The external event index below also works without log privileges.
 
@@ -120,7 +120,7 @@ At runtime the viewer falls back to system memory if export or texture import fa
 
 ### Repeatable GPU benchmark
 
-Use the normal desktop session with the window visible. These commands create two short synthetic HEVC files under `target/benchmark`, build the test-enabled executable and show a four-tile window for about 12 seconds. No credentials or NAS connection are needed. The test requires FFmpeg with libx265 and Python 3 on Linux.
+Use the normal desktop session with the window visible. These commands create two short synthetic HEVC files under `target/benchmark`, build the test-enabled executable and show a four-tile window for about 12 seconds. No credentials or NAS connection are needed. Only the benchmark preparation script needs the `ffmpeg` command with libx265. The benchmark runner uses Python 3 on Linux.
 
 ```sh
 sh tests/prepare-benchmark.sh
@@ -143,6 +143,6 @@ cargo clippy --all-targets --all-features -- -D warnings
 tests/smoke.sh
 ```
 
-The smoke test runs Qt offscreen with the QtTest QML module. It checks four live video sinks, grid reordering, synchronized replay mode, full screen, recording scans, alert and timeline previews, clip selection, keyboard navigation, cancellation and queue progression, and an MP4 checked by ffprobe. It prints a temporary directory with screenshots and the clip. This fixture substitutes HTTP response bodies in-process, so it cannot validate TLS, endpoint compatibility or the alarm listener's networking.
+The smoke test runs Qt offscreen with the QtTest QML module and launches the player with an empty executable search directory. It checks four live video sinks, grid reordering, synchronized replay mode, full screen, recording scans, alert and timeline previews, clip selection, keyboard navigation, cancellation and queue progression, and an MP4 checked by ffprobe. It prints a temporary directory with screenshots and the clip. This fixture substitutes HTTP response bodies in-process, so it cannot validate TLS, endpoint compatibility or the alarm listener's networking.
 
 For a real recorder test, first verify camera enumeration and one main stream. Shrink the window to exercise the substream. Check VA-API on a supported device, then compare simultaneous replay of an identifiable event across two cameras and inspect a short exported clip. If a request fails, useful diagnostics include the QVR Pro and QTS versions, the operation, HTTP status, and redacted field names. Keep credentials, session IDs, signed media URLs, camera addresses and actual footage private.

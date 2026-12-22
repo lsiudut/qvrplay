@@ -1,9 +1,10 @@
 // Offline fixture: return QVR-shaped HTTP bodies without opening a socket.
-use anyhow::{Context, Result, bail, ensure};
+use crate::mux::{self, Container};
+use anyhow::{Context, Result, bail};
 use reqwest::blocking::{RequestBuilder, Response};
 use serde_json::json;
 use std::{
-    process::Command,
+    io::Cursor,
     sync::LazyLock,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -15,36 +16,20 @@ fn now() -> i64 {
         .unwrap()
         .as_millis() as i64
 }
-fn sample(format: &str) -> Vec<u8> {
-    Command::new("ffmpeg")
-        .args([
-            "-v",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc2=size=480x270:rate=10",
-            "-t",
-            "2",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-g",
-            "10",
-            "-x264-params",
-            "aud=1",
-            "-f",
-            format,
-            "pipe:1",
-        ])
-        .output()
-        .map(|r| r.stdout)
-        .unwrap_or_default()
-}
-static TS: LazyLock<Vec<u8>> = LazyLock::new(|| sample("mpegts"));
-static FRAMES: LazyLock<Vec<Vec<u8>>> = LazyLock::new(|| {
-    let data = sample("h264");
+// Two seconds of synthetic Annex B video with access unit delimiters.
+// Reuse the same bytes for recorded frames and the simulated HLS stream.
+const VIDEO: &[u8] = include_bytes!("../assets/demo.h264");
+static TS: LazyLock<Result<Vec<u8>>> = LazyLock::new(|| {
+    let mut output = Cursor::new(Vec::new());
+    let mut data = Some(VIDEO.to_vec());
+    mux::write(&mut output, Container::TransportStream, false, 10, || {
+        Ok(data.take())
+    })?;
+    Ok(output.into_inner())
+});
+
+static FRAMES: LazyLock<Vec<&[u8]>> = LazyLock::new(|| {
+    let data = VIDEO;
     let mut offsets: Vec<_> = data
         .windows(5)
         .enumerate()
@@ -52,10 +37,7 @@ static FRAMES: LazyLock<Vec<Vec<u8>>> = LazyLock::new(|| {
         .map(|(i, _)| i)
         .collect();
     offsets.push(data.len());
-    offsets
-        .windows(2)
-        .map(|p| data[p[0]..p[1]].to_vec())
-        .collect()
+    offsets.windows(2).map(|p| &data[p[0]..p[1]]).collect()
 });
 pub fn index(token: i64) {
     let t = now() / 20000 * 20000;
@@ -93,10 +75,10 @@ pub fn response(r: RequestBuilder) -> Result<Response> {
             now() / 2000
         )
         .into_bytes(),
-        "/part.ts" => {
-            ensure!(!TS.is_empty(), "Demo requires FFmpeg with libx264");
-            TS.clone()
-        }
+        "/part.ts" => TS
+            .as_ref()
+            .map_err(|e| anyhow::anyhow!("Demo video: {e}"))?
+            .clone(),
         "/qvrpro/apis/qplay.cgi" => match query("cmd").as_str() {
             "open" => format!("0\n{}-{}", query("start_time"), query("end_time")).into_bytes(),
             "play" | "timecontrol" => b"\n0\n".to_vec(),
@@ -105,10 +87,9 @@ pub fn response(r: RequestBuilder) -> Result<Response> {
                 let (a, b) = token.split_once('-').context("Demo interval")?;
                 let start: i64 = a.parse()?;
                 let end: i64 = b.parse()?;
-                ensure!(!FRAMES.is_empty(), "Demo requires FFmpeg with libx264");
                 let mut out = b"\n0\n".to_vec();
                 for (i, t) in (start..end.min(start + 120000)).step_by(100).enumerate() {
-                    let frame = &FRAMES[i % FRAMES.len()];
+                    let frame = FRAMES[i % FRAMES.len()];
                     let mut h = [0; 76];
                     h[4] = if t + 100 >= end { 11 } else { 10 };
                     h[8] = 2;

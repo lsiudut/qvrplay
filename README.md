@@ -16,7 +16,7 @@ Click the timeline to seek all visible cameras together, or pick an alert to jum
 
 ## Try it on Linux
 
-You’ll need Rust and Cargo, a C++17 compiler, pkg-config, Qt 6.8+ with Quick and Multimedia, and FFmpeg with libx264. Include the Qt and FFmpeg development files.
+You’ll need Rust and Cargo, a C++17 compiler, pkg-config, Qt 6.8+ with Quick and Multimedia, and the FFmpeg libraries (libavcodec, libavformat, libavutil and libswscale). Include the Qt and FFmpeg development files. The player runs without the `ffmpeg` executable.
 
 ```sh
 cargo build --release --locked

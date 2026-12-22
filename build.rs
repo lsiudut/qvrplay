@@ -3,6 +3,7 @@ use std::{env, process::Command};
 fn main() {
     println!("cargo:rerun-if-changed=ui/bridge.cpp");
     println!("cargo:rerun-if-changed=ui/decoder.cpp");
+    println!("cargo:rerun-if-changed=ui/mux.cpp");
     println!("cargo:rerun-if-changed=ui/video_buffer.h");
     println!("cargo:rerun-if-env-changed=QVRPLAY_NO_PRIVATE_QT");
     let out = env::var("OUT_DIR").unwrap();
@@ -62,5 +63,6 @@ fn main() {
     build
         .file("ui/bridge.cpp")
         .file("ui/decoder.cpp")
+        .file("ui/mux.cpp")
         .compile("native");
 }

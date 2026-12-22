@@ -25,12 +25,12 @@
         }
     }
 
+    property bool sawProgress: false
     Connections {
         function onEventReady(data) {
             let e = JSON.parse(data);
-            if (e.type === "progress" && downloads[0] && e.token === downloads[0].token && !downloads[0].done)
-                cancelDownload(downloads[0]);
-
+            if (e.type === "progress" && downloads[2] && e.token === downloads[2].token && e.bytes > 0 && !e.finishing)
+                sawProgress = true;
         }
 
         target: backend
@@ -122,10 +122,15 @@
                 check(hoverStarts === 1 && peek.visible && timelineImage.status === Image.Ready && app.start === markIn + 10000, "Preview without seeking");
                 enqueue(cameras[1], dir + "/running.mp4", now - 180000, now);
                 enqueue(cameras[2], dir + "/queued.mp4", now - 10000, now);
+                // A local export can finish before the next UI tick.
+                // Cancel both jobs now and check progress on the saved clip.
+                check(downloads[0].status === "Connecting" && downloads[1].status === "Queued", "Active and queued jobs");
                 cancelDownload(downloads[1]);
+                cancelDownload(downloads[0]);
                 enqueue(cameras[0], dir + "/clip.mp4", Math.floor(now - 5000), Math.floor(now));
             }
             if (stage === 3) {
+                check(sawProgress, "Export progress");
                 check(downloads[0].status === "Cancelled" && downloads[1].status === "Cancelled" && downloads[2].status === "Saved", "Queue");
                 check(transfers.itemAtIndex(0).displayedStatus.startsWith("Cancelled") && transfers.itemAtIndex(2).displayedStatus.startsWith("Saved"), "Visible download state");
                 scene.grabToImage((r) => {

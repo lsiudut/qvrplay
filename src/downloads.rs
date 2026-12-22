@@ -1,13 +1,12 @@
 use crate::{
     emit,
     media::Cancel,
+    mux::{self, Container},
     qvr::{Frame, Qvr},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
-    io::Write,
-    process::{Command, Stdio},
     sync::{
         Arc,
         atomic::Ordering,
@@ -80,55 +79,40 @@ pub fn export(q: Arc<Qvr>, m: &Value, cancel: &Cancel) -> Result<()> {
         start > 0 && end > start && end - start <= 26 * 3600000,
         "Select a range within one day"
     );
-    let fps = m["fps"].as_u64().unwrap_or(25).clamp(1, 120).to_string();
+    let fps = m["fps"].as_u64().unwrap_or(25).clamp(1, 120) as i32;
     ensure!(
         path.is_absolute() && !path.exists(),
         "Choose a new local filename"
     );
-    let out = tempfile::NamedTempFile::new_in(path.parent().context("Missing export folder")?)?;
+    let mut out = tempfile::NamedTempFile::new_in(path.parent().context("Missing export folder")?)?;
     let rx = frames(q, id.into(), start, end, cancel.clone());
     let first = next(&rx, cancel)?.context("No footage to export")?;
     let hevc = first.hevc;
-    let format = if hevc { "hevc" } else { "h264" };
-    let mut child = Command::new("ffmpeg")
-        .args([
-            "-nostdin", "-v", "error", "-y", "-f", format, "-r", &fps, "-i", "pipe:0", "-c:v",
-            "copy", "-an", "-f", "mp4",
-        ])
-        .arg(out.path())
-        .stdin(Stdio::piped())
-        .spawn()
-        .context("Install ffmpeg for export")?;
-    let result = (|| -> Result<()> {
-        let mut pipe = child.stdin.take().unwrap();
-        let mut frame = first;
-        let mut bytes = 0u64;
-        let mut stamp = start;
-        let mut updated = None;
-        loop {
-            ensure!(frame.hevc == hevc, "Recording changes codec");
-            pipe.write_all(&frame.bytes)?;
-            bytes += frame.bytes.len() as u64;
-            stamp = stamp.max(frame.stamp).min(end);
-            if updated.is_none_or(|t: Instant| t.elapsed() >= Duration::from_millis(200)) {
-                emit(json!({"type":"progress","token":token,"bytes":bytes,
-                    "percent":((stamp-start)*100/(end-start)).min(99)}));
-                updated = Some(Instant::now());
-            }
-            match next(&rx, cancel)? {
-                Some(f) => frame = f,
-                None => break,
-            }
+    let mut first = Some(first);
+    let mut bytes = 0u64;
+    let mut stamp = start;
+    let mut updated = None;
+    mux::write(out.as_file_mut(), Container::Mp4, hevc, fps, || {
+        ensure!(!cancel.load(Ordering::Relaxed), "Cancelled");
+        let frame = match first.take() {
+            Some(frame) => Some(frame),
+            None => next(&rx, cancel)?,
+        };
+        let Some(frame) = frame else {
+            emit(json!({"type":"progress","token":token,"bytes":bytes,
+                "percent":99,"finishing":true}));
+            return Ok(None);
+        };
+        ensure!(frame.hevc == hevc, "Recording changes codec");
+        bytes += frame.bytes.len() as u64;
+        stamp = stamp.max(frame.stamp).min(end);
+        if updated.is_none_or(|t: Instant| t.elapsed() >= Duration::from_millis(200)) {
+            emit(json!({"type":"progress","token":token,"bytes":bytes,
+                "percent":((stamp-start)*100/(end-start)).min(99)}));
+            updated = Some(Instant::now());
         }
-        emit(json!({"type":"progress","token":token,"bytes":bytes,"percent":99,"finishing":true}));
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = child.kill();
-    }
-    let status = child.wait()?;
-    result?;
-    ensure!(status.success(), "Could not create MP4");
+        Ok(Some(frame.bytes))
+    })?;
     ensure!(!cancel.load(Ordering::Relaxed), "Cancelled");
     out.persist_noclobber(path)
         .context("Could not save MP4. Choose a new filename.")?;
