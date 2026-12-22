@@ -165,7 +165,7 @@ The benchmark uses two independent 3840 × 2160 decoders and two 3072 × 2048 de
 
 Compare CPU usage at the same delivered frame rate. Disabling DMA-BUF still allows VA-API decoding, so this comparison measures the cost of moving decoded frames into system memory.
 
-Windows and macOS builds and other QVR editions are untested.
+See the [experimental Windows build](windows.md) for platform-specific instructions. macOS and other QVR editions are untested.
 
 ## Verification
 

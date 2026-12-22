@@ -115,6 +115,15 @@ fn config_dir() -> Option<PathBuf> {
     directory("XDG_CONFIG_HOME", ".config")
 }
 
+#[cfg(windows)]
+pub fn directory(_variable: &str, _fallback: &str) -> Option<PathBuf> {
+    env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .map(|p| p.join("qvrplay"))
+}
+
+#[cfg(not(windows))]
 pub fn directory(variable: &str, fallback: &str) -> Option<PathBuf> {
     let base = env::var_os(variable)
         .map(PathBuf::from)

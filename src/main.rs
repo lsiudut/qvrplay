@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(feature = "smoke")), windows_subsystem = "windows")]
+
 mod diagnostics;
 use diagnostics::trace;
 mod demo;

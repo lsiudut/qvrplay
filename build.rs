@@ -1,4 +1,32 @@
-use std::{env, process::Command};
+use std::{env, path::PathBuf, process::Command};
+
+fn sdk(name: &str) -> PathBuf {
+    println!("cargo:rerun-if-env-changed={name}");
+    let path = PathBuf::from(
+        env::var_os(name).unwrap_or_else(|| panic!("Set {name} (see docs/windows.md)")),
+    );
+    assert!(
+        path.join("lib").is_dir() && path.join("include").is_dir(),
+        "Invalid SDK root for {name}"
+    );
+    path
+}
+
+fn windows(build: &mut cc::Build) {
+    let qt = sdk("QVRPLAY_QT_DIR");
+    let ffmpeg = sdk("QVRPLAY_FFMPEG_DIR");
+    for root in [&qt, &ffmpeg] {
+        build.include(root.join("include"));
+        println!(
+            "cargo:rustc-link-search=native={}",
+            root.join("lib").display()
+        );
+    }
+    build.define("NOMINMAX", None);
+    for module in ["Quick", "Multimedia", "Qml", "Gui", "Network", "Core"] {
+        build.include(qt.join("include").join(format!("Qt{module}")));
+    }
+}
 
 fn main() {
     println!("cargo:rerun-if-changed=ui/bridge.cpp");
@@ -7,11 +35,18 @@ fn main() {
     println!("cargo:rerun-if-changed=ui/video_buffer.h");
     println!("cargo:rerun-if-env-changed=QVRPLAY_NO_PRIVATE_QT");
     let out = env::var("OUT_DIR").unwrap();
-    let dir = Command::new("qmake6")
-        .args(["-query", "QT_HOST_LIBEXECS"])
-        .output()
-        .expect("Install Qt 6 development tools");
-    let moc = format!("{}/moc", String::from_utf8_lossy(&dir.stdout).trim());
+    // moc runs on the build host, even when the Qt libraries target Windows.
+    println!("cargo:rerun-if-env-changed=QVRPLAY_MOC");
+    let moc = env::var_os("QVRPLAY_MOC")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let dir = Command::new("qmake6")
+                .args(["-query", "QT_HOST_LIBEXECS"])
+                .output()
+                .expect("Install Qt 6 development tools or set QVRPLAY_MOC");
+            assert!(dir.status.success(), "Cannot find Qt host tools");
+            PathBuf::from(String::from_utf8_lossy(&dir.stdout).trim()).join("moc")
+        });
     assert!(
         Command::new(moc)
             .args(["ui/bridge.cpp", "-o", &format!("{out}/bridge.moc")])
@@ -21,6 +56,37 @@ fn main() {
     );
     let mut build = cc::Build::new();
     build.cpp(true).std("c++17").include(out);
+    let is_windows = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
+    if is_windows {
+        windows(&mut build);
+    } else {
+        unix_libraries(&mut build);
+    }
+    build
+        .file("ui/bridge.cpp")
+        .file("ui/decoder.cpp")
+        .file("ui/mux.cpp")
+        .compile("native");
+    if is_windows {
+        // MinGW resolves import archives in order, after the bridge references them.
+        for lib in [
+            "Qt6Quick",
+            "Qt6Multimedia",
+            "Qt6Qml",
+            "Qt6Gui",
+            "Qt6Network",
+            "Qt6Core",
+            "avformat",
+            "avcodec",
+            "swscale",
+            "avutil",
+        ] {
+            println!("cargo:rustc-link-lib=dylib={lib}");
+        }
+    }
+}
+
+fn unix_libraries(build: &mut cc::Build) {
     for name in [
         "Qt6Quick",
         "Qt6Multimedia",
@@ -60,9 +126,4 @@ fn main() {
             }
         }
     }
-    build
-        .file("ui/bridge.cpp")
-        .file("ui/decoder.cpp")
-        .file("ui/mux.cpp")
-        .compile("native");
 }

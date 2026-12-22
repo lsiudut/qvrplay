@@ -1,6 +1,6 @@
 # QVR Play
 
-An independent Linux viewer for **QNAP QVR Pro**. Watch live cameras, replay the same moment from several angles, and export a clip from any camera.
+An independent desktop viewer for **QNAP QVR Pro**. Watch live cameras, replay the same moment from several angles, and export a clip from any camera.
 
 ![Four live cameras above a shared recording timeline](docs/live.png)
 
@@ -13,6 +13,10 @@ Click the timeline to seek all visible cameras together, or pick an alert to jum
 ![Replay with alert thumbnails and a 30-second clip selected on the loading bay camera](docs/alerts.png)
 
 *The screenshots use AI-generated camera scenes. The offline demo uses moving test patterns.*
+
+## Try it on Windows
+
+See the [experimental Windows x64 build](docs/windows.md) for portable setup, D3D11VA decoding, and Linux cross-build instructions.
 
 ## Try it on Linux
 

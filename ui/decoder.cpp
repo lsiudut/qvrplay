@@ -39,11 +39,19 @@ extern "C" bool jpeg_preview(int token, const uint8_t *bytes, int n) {
   return true;
 }
 
-// The serial thumbnail queue shares a VA display across short-lived decoders.
+#ifdef Q_OS_WIN
+static constexpr auto hardwareDevice = AV_HWDEVICE_TYPE_D3D11VA;
+static constexpr auto hardwareFormat = AV_PIX_FMT_D3D11;
+#else
+static constexpr auto hardwareDevice = AV_HWDEVICE_TYPE_VAAPI;
+static constexpr auto hardwareFormat = AV_PIX_FMT_VAAPI;
+#endif
+
+// The serial thumbnail queue shares a device across short-lived decoders.
 static AVBufferRef *previewDevice() {
   static const auto device = [] {
     AVBufferRef *ref = nullptr;
-    av_hwdevice_ctx_create(&ref, AV_HWDEVICE_TYPE_VAAPI, nullptr, nullptr, 0);
+    av_hwdevice_ctx_create(&ref, hardwareDevice, nullptr, nullptr, 0);
     return std::shared_ptr<AVBufferRef>(
         ref, [](AVBufferRef *p) { av_buffer_unref(&p); });
   }();
@@ -72,7 +80,7 @@ static QImage scalePreview(const AVFrame *f) {
 extern "C" int pace(void *, int64_t, bool);
 static AVPixelFormat choose(AVCodecContext *, const AVPixelFormat *formats) {
   for (auto p = formats; *p != AV_PIX_FMT_NONE; p++)
-    if (*p == AV_PIX_FMT_VAAPI)
+    if (*p == hardwareFormat)
       return *p;
   for (auto p = formats; *p != AV_PIX_FMT_NONE; p++)
     if (!(av_pix_fmt_desc_get(*p)->flags & AV_PIX_FMT_FLAG_HWACCEL))
@@ -84,7 +92,7 @@ struct Decoder {
   video::State imports = std::make_shared<video::ImportState>();
 #endif
   int id;
-  bool va;
+  bool accelerate;
   bool reportedMemory = false;
   void *clock;
   // A preview has no playback clock. Decode pre-roll but only transfer and
@@ -100,7 +108,8 @@ struct Decoder {
   AVCodecContext *ctx = nullptr;
   AVFrame *frame = av_frame_alloc(), *cpu = av_frame_alloc();
   SwsContext *scale = nullptr;
-  Decoder(int id, bool va, void *clock) : id(id), va(va), clock(clock) {
+  Decoder(int id, bool accelerate, void *clock)
+      : id(id), accelerate(accelerate), clock(clock) {
 #ifdef QVRPLAY_DMABUF
     imports->id = id;
     imports->enabled =
@@ -127,10 +136,10 @@ struct Decoder {
       return false;
     ctx->max_pixels = 4096 * 2304;
     ctx->thread_count = 2;
-    if (va) {
+    if (accelerate) {
       if (clock)
-        av_hwdevice_ctx_create(&ctx->hw_device_ctx, AV_HWDEVICE_TYPE_VAAPI,
-                               nullptr, nullptr, 0);
+        av_hwdevice_ctx_create(&ctx->hw_device_ctx, hardwareDevice, nullptr,
+                               nullptr, 0);
       else
         ctx->hw_device_ctx = previewDevice();
     }
@@ -168,7 +177,7 @@ struct Decoder {
           return false;
         continue;
       }
-      bool hw = frame->format == AV_PIX_FMT_VAAPI;
+      bool hw = frame->format == hardwareFormat;
       if (!clock) {
         if (!preview.isNull() || frame->best_effort_timestamp < previewAt)
           continue;
@@ -248,11 +257,12 @@ struct Decoder {
     return true;
   }
 };
-extern "C" Decoder *create_decoder(int id, bool va, void *clock) {
-  return new Decoder(id, va, clock);
+extern "C" Decoder *create_decoder(int id, bool accelerate, void *clock) {
+  return new Decoder(id, accelerate, clock);
 }
-extern "C" Decoder *create_step(int token, bool va, int64_t at, int direction) {
-  auto d = new Decoder(token, va, nullptr);
+extern "C" Decoder *create_step(int token, bool accelerate, int64_t at,
+                                int direction) {
+  auto d = new Decoder(token, accelerate, nullptr);
   d->stepping = true;
   d->direction = direction;
   d->previewAt = at;
@@ -264,12 +274,12 @@ extern "C" int64_t finish_step(Decoder *d) {
     return 0;
   av_frame_unref(d->frame);
   av_frame_move_ref(d->frame, d->candidate);
-  if (!d->deliver(d->frame->format == AV_PIX_FMT_VAAPI))
+  if (!d->deliver(d->frame->format == hardwareFormat))
     return 0;
   return d->frame->best_effort_timestamp;
 }
-extern "C" Decoder *create_preview(int token, bool va, int64_t at) {
-  auto d = new Decoder(token, va, nullptr);
+extern "C" Decoder *create_preview(int token, bool accelerate, int64_t at) {
+  auto d = new Decoder(token, accelerate, nullptr);
   d->previewAt = at;
   return d;
 }

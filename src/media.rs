@@ -15,9 +15,9 @@ use std::{
 };
 
 unsafe extern "C" {
-    fn create_decoder(id: i32, va: bool, clock: *mut c_void) -> *mut c_void;
+    fn create_decoder(id: i32, accelerate: bool, clock: *mut c_void) -> *mut c_void;
     fn jpeg_preview(token: i32, data: *const u8, n: i32) -> bool;
-    fn create_preview(token: i32, va: bool, at: i64) -> *mut c_void;
+    fn create_preview(token: i32, accelerate: bool, at: i64) -> *mut c_void;
     fn finish_preview(d: *mut c_void) -> bool;
     fn free_decoder(d: *mut c_void);
     fn transport_stream(d: *mut c_void, data: *const u8, n: i32) -> bool;
@@ -44,8 +44,8 @@ pub fn preview_recording(
     mut archive: crate::qvr::Archive<'_>,
     cancel: &AtomicBool,
 ) -> Result<()> {
-    let va = crate::settings::hardware_enabled();
-    let decoder = Decoder(unsafe { create_preview(token, va, at) });
+    let accelerate = crate::settings::hardware_enabled();
+    let decoder = Decoder(unsafe { create_preview(token, accelerate, at) });
     let mut bytes = 0;
     for preroll in 0..160 {
         ensure!(!cancel.load(Ordering::Relaxed), "Cancelled");
@@ -138,9 +138,12 @@ extern "C" fn pace(clock: *mut c_void, pts: i64, hw: bool) -> i32 {
     }
     if !c.shown {
         trace!("decoded first frame job={} hardware={hw}", c.id);
-        emit(
-            json!({"type":"tile","token":c.id,"label":format!("{}  ·  {}",c.label,if hw{"VA-API"}else{"CPU"})}),
-        );
+        let backend = match (hw, cfg!(windows)) {
+            (false, _) => "CPU",
+            (true, true) => "D3D11VA",
+            (true, false) => "VA-API",
+        };
+        emit(json!({"type":"tile","token":c.id,"label":format!("{}  ·  {backend}", c.label)}));
         c.shown = true;
     }
     1
