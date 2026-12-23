@@ -51,7 +51,6 @@ def deploy(exe, out, qt, ffmpeg, runtime, smoke):
         "QtMultimedia", "QtQuick", "QtQuick/Window", "QtQuick/Layouts",
         "QtQuick/Templates", "QtQuick/Controls", "QtQuick/Controls/impl",
         "QtQuick/Controls/Basic", "QtQuick/Controls/Basic/impl",
-        "QtQuick/Dialogs", "QtQuick/Dialogs/quickimpl", "Qt/labs/folderlistmodel",
     ]
     if smoke:
         modules.append("QtTest")

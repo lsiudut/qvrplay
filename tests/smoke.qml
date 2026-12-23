@@ -564,22 +564,20 @@
                 beforeStep = pausedAt;
                 check(beforeStep > 0, "Pause on displayed frame");
                 snapshotDir = "";
-                firstSnapshot.options = FolderDialog.DontUseNativeDialog;
-                firstSnapshot.currentFolder = backend.folderUrl(dir);
                 snapshot(1);
                 order = [1, 2]; // cold camera needs a recording lookup while paused
                 interval = 450;
             }
             if (stage === 21) {
                 check(beforeStep === backend.freeze(tiles.itemAt(1).token), "No queued frame after pause");
-                check(firstSnapshot.visible && snapshotBusy, "Ask on first snapshot");
+                check(snapshotBusy, "Ask on first snapshot");
                 stepFrame(-1);
             }
             if (stage === 22) {
                 check(!stepJob && pausedAt === beforeStep - 100, "Previous presentation frame");
-                firstSnapshot.selectedFolder = backend.folderUrl(dir);
-                firstSnapshot.accept();
-                check(snapshotDir.length > 0, "Remember first folder");
+                check(firstSnapshot.enterPath(dir), "Type a hidden snapshot folder");
+                check(snapshotDir === dir, "Remember first folder");
+                app.requestActivate(); // No window manager in the offscreen test.
                 Qt.callLater(() => pointerEvents.keyClick(Qt.Key_Period, Qt.NoModifier, 1));
             }
             if (stage === 23) {

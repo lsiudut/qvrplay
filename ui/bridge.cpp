@@ -1,8 +1,11 @@
+#include <QApplication>
 #include <QClipboard>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
+#include <QFileDialog>
 #include <QFileInfo>
+#include <QLineEdit>
 #include <QGuiApplication>
 #include <QHash>
 #include <QIcon>
@@ -111,6 +114,79 @@ public:
     p->drawImage(rect, image);
   }
 };
+// Prefer the platform picker. Without a desktop integration plugin, Qt
+// Widgets still provides a location editor and a Show Hidden Files action.
+class DesktopPicker : public QObject {
+  Q_OBJECT
+  QPointer<QFileDialog> dialog;
+
+public:
+  enum Mode { Folder, Model, Video };
+  Q_ENUM(Mode)
+
+  ~DesktopPicker() override { delete dialog.data(); }
+
+  Q_INVOKABLE void open(QWindow *owner, Mode mode, const QString &title,
+                        const QString &initial = {}, const QString &filter = {}) {
+    if (dialog)
+      return;
+    auto *picker = new QFileDialog(nullptr, title);
+    dialog = picker;
+#ifdef QVRPLAY_SMOKE
+    if (qEnvironmentVariableIsSet("QVRPLAY_SMOKE_DIR"))
+      picker->setOption(QFileDialog::DontUseNativeDialog);
+#endif
+    if (mode == Folder) {
+      picker->setFileMode(QFileDialog::Directory);
+      picker->setOption(QFileDialog::ShowDirsOnly);
+    } else if (mode == Video) {
+      picker->setAcceptMode(QFileDialog::AcceptSave);
+      picker->setDefaultSuffix("mp4");
+    } else {
+      picker->setFileMode(QFileDialog::ExistingFile);
+    }
+    if (!filter.isEmpty())
+      picker->setNameFilter(filter);
+    if (!initial.isEmpty()) {
+      if (mode == Folder)
+        picker->setDirectory(initial);
+      else
+        picker->selectFile(initial);
+    }
+    picker->winId();
+    picker->windowHandle()->setTransientParent(owner);
+    picker->setWindowModality(Qt::ApplicationModal);
+    connect(picker, &QDialog::finished, this, [this, picker](int result) {
+      const auto paths = picker->selectedFiles();
+      dialog = nullptr;
+      picker->deleteLater();
+      if (result == QDialog::Accepted && !paths.isEmpty() && !paths.first().isEmpty())
+        emit selected(paths.first());
+      else
+        emit canceled();
+    });
+    picker->show();
+  }
+
+#ifdef QVRPLAY_SMOKE
+  // Exercise the real path editor without automating the desktop portal.
+  Q_INVOKABLE bool enterPath(const QString &path) {
+    if (!dialog || !dialog->isVisible())
+      return false;
+    auto *edit = dialog->findChild<QLineEdit *>("fileNameEdit");
+    if (!edit)
+      return false;
+    edit->setText(path);
+    QMetaObject::invokeMethod(dialog, "accept");
+    return !dialog;
+  }
+#endif
+
+signals:
+  void selected(const QString &path);
+  void canceled();
+};
+
 class Bridge : public QObject {
   Q_OBJECT
   QHash<int, QPointer<QVideoSink>> sinks;
@@ -228,12 +304,6 @@ public:
     auto &m = mailbox();
     QMutexLocker lock(&m.lock);
     m.previews.remove(token);
-  }
-  Q_INVOKABLE QString localPath(const QUrl &url) const {
-    return url.toLocalFile();
-  }
-  Q_INVOKABLE QUrl folderUrl(const QString &path) const {
-    return QUrl::fromLocalFile(path);
   }
   // Only the GUI thread touches the sink. The worker owns a reference to
   // one displayed frame, released as soon as the scaled copy is ready.
@@ -406,11 +476,12 @@ extern "C" int run_ui(const char *qml, const char *windowSettings) {
   int argc = 1;
   char name[] = "qvrplay";
   char *argv[] = {name, nullptr};
-  QGuiApplication app(argc, argv);
+  QApplication app(argc, argv);
   app.setApplicationName("qvrplay");
   app.setApplicationDisplayName("QVR Play");
   app.setDesktopFileName("qvrplay");
   app.setWindowIcon(applicationIcon());
+  qmlRegisterType<DesktopPicker>("QvrPlay", 1, 0, "DesktopPicker");
   qmlRegisterType<SoftwareVideo>("QvrPlay", 1, 0, "SoftwareVideo");
   Bridge bridge(QString::fromUtf8(windowSettings));
   QQmlApplicationEngine engine;

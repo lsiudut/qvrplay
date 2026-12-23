@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-dir=$(mktemp -d)
+dir=$(mktemp -d "${TMPDIR:-/tmp}/.qvrplay smoke.XXXXXXXX")
 export QT_QPA_PLATFORM="${QVRPLAY_SMOKE_PLATFORM:-offscreen:configfile=tests/screen.json}"
 export QT_FORCE_STDERR_LOGGING=1 QT_QUICK_BACKEND=software QVRPLAY_SMOKE_DIR="$dir"
 echo "Smoke test output in $dir"

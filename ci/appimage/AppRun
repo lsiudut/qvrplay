@@ -3,6 +3,7 @@ set -eu
 root=$(CDPATH="" cd -- "$(dirname -- "$0")" && pwd)/usr
 export LD_LIBRARY_PATH="$root/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export QT_PLUGIN_PATH="$root/plugins"
+export QT_QPA_PLATFORMTHEME=xdgdesktopportal
 export QT_QPA_PLATFORM_PLUGIN_PATH="$root/plugins/platforms"
 export QML_IMPORT_PATH="$root/qml" QML2_IMPORT_PATH="$root/qml"
 # Keep the host's VA-API and VDPAU loaders paired with its GPU drivers.

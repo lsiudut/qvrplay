@@ -1,7 +1,6 @@
 import QtMultimedia
 import QtQuick
 import QtQuick.Controls.Basic
-import QtQuick.Dialogs
 import QtQuick.Layouts
 import QvrPlay 1.0
 
@@ -208,18 +207,17 @@ ApplicationWindow {
         if (snapshotDir)
             backend.saveSnapshot(snapshotDir);
         else
-            firstSnapshot.open();
+            firstSnapshot.open(app, DesktopPicker.Folder, app.t("Choose snapshot folder"));
     }
 
-    FolderDialog {
+    DesktopPicker {
         id: firstSnapshot
-        title: app.t("Choose snapshot folder")
-        onAccepted: {
-            snapshotDir = backend.localPath(selectedFolder);
+        onSelected: path => {
+            snapshotDir = path;
             saveSettings();
             backend.saveSnapshot(snapshotDir);
         }
-        onRejected: {
+        onCanceled: {
             backend.discardSnapshot();
             snapshotTarget = null;
             snapshotBusy = false;
@@ -3148,7 +3146,8 @@ ApplicationWindow {
                     Action {
                         text: app.t("Export MP4")
                         enabled: active >= 0 && markOut > markIn
-                        onClicked: save.open()
+                        onClicked: save.open(app, DesktopPicker.Video, app.t("Export %1").arg(cameras[active].name),
+                                             "", app.t("MP4 video (*.mp4)"))
                     }
                 }
             }
@@ -3654,16 +3653,9 @@ ApplicationWindow {
             visible: false
         }
 
-        FileDialog {
+        DesktopPicker {
             id: save
-
-            title: active >= 0 ? app.t("Export %1").arg(cameras[active].name) : app.t("Export")
-            fileMode: FileDialog.SaveFile
-            nameFilters: [app.t("MP4 video (*.mp4)")]
-            defaultSuffix: "mp4"
-            onAccepted: {
-                enqueue(cameras[active], backend.localPath(selectedFile), markIn, markOut);
-            }
+            onSelected: path => enqueue(cameras[active], path, markIn, markOut)
         }
 
         Rectangle {
@@ -4246,10 +4238,9 @@ ApplicationWindow {
                     wrapMode: Text.WordWrap
                     text: app.t("Allow 1–16 simultaneous requests to the recorder. Default is 4. Try 2 if the recorder reports HTTP 503.")
                 }
-                FolderDialog {
+                DesktopPicker {
                     id: chooseFolder
-                    title: app.t("Choose snapshot folder")
-                    onAccepted: settingsPopup.folder = backend.localPath(selectedFolder)
+                    onSelected: path => settingsPopup.folder = path
                 }
                 RowLayout {
                     Layout.fillWidth: true
@@ -4268,11 +4259,7 @@ ApplicationWindow {
                     }
                     Action {
                         text: app.t("Choose…")
-                        onClicked: {
-                            if (settingsPopup.folder)
-                                chooseFolder.currentFolder = backend.folderUrl(settingsPopup.folder);
-                            chooseFolder.open();
-                        }
+                        onClicked: chooseFolder.open(app, DesktopPicker.Folder, app.t("Choose snapshot folder"), settingsPopup.folder)
                     }
                     Action {
                         text: "×"
@@ -4458,11 +4445,9 @@ ApplicationWindow {
                     wrapMode: Text.WordWrap
                     text: app.t("Apply the model, then right-click a feed and choose Enable YOLO.")
                 }
-                FileDialog {
+                DesktopPicker {
                     id: modelPicker
-                    title: app.t("Choose YOLO model")
-                    nameFilters: ["ONNX (*.onnx)"]
-                    onAccepted: settingsPopup.modelFile = backend.localPath(selectedFile)
+                    onSelected: path => settingsPopup.modelFile = path
                 }
                 RowLayout {
                     Layout.fillWidth: true
@@ -4474,7 +4459,11 @@ ApplicationWindow {
                         ToolTip.text: text.replace(/</g, "&lt;")
                         HoverHandler { id: modelHover }
                     }
-                    Action { text: app.t("Choose…"); onClicked: modelPicker.open() }
+                    Action {
+                        text: app.t("Choose…")
+                        onClicked: modelPicker.open(app, DesktopPicker.Model, app.t("Choose YOLO model"),
+                                                    settingsPopup.modelFile, "ONNX (*.onnx)")
+                    }
                     Action {
                         visible: !!settingsPopup.modelFile
                         text: "×"

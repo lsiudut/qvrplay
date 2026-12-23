@@ -60,7 +60,7 @@ fi
 export PKG_CONFIG_PATH="$ff/lib/pkgconfig:$qt/lib/pkgconfig"
 export LD_LIBRARY_PATH="$ff/lib:$qt/lib"
 export QVRPLAY_MOC="$qt/libexec/moc"
-CARGO_ENCODED_RUSTFLAGS="-Clink-args=$(pkg-config --libs Qt6Quick Qt6Multimedia libavformat libavcodec libavutil libswscale)"
+CARGO_ENCODED_RUSTFLAGS="-Clink-args=$(pkg-config --libs Qt6Quick Qt6Widgets Qt6Multimedia libavformat libavcodec libavutil libswscale)"
 export CARGO_ENCODED_RUSTFLAGS
 cargo test --release --locked --quiet -j "$jobs"
 

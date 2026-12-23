@@ -23,7 +23,15 @@ fn windows(build: &mut cc::Build) {
         );
     }
     build.define("NOMINMAX", None);
-    for module in ["Quick", "Multimedia", "Qml", "Gui", "Network", "Core"] {
+    for module in [
+        "Quick",
+        "Widgets",
+        "Multimedia",
+        "Qml",
+        "Gui",
+        "Network",
+        "Core",
+    ] {
         build.include(qt.join("include").join(format!("Qt{module}")));
     }
 }
@@ -78,14 +86,18 @@ fn main() {
             assert!(dir.status.success(), "Cannot find Qt host tools");
             PathBuf::from(String::from_utf8_lossy(&dir.stdout).trim()).join("moc")
         });
+    let mut build = cc::Build::new();
+    let mut moc = Command::new(moc);
+    if cfg!(feature = "smoke") {
+        moc.arg("-DQVRPLAY_SMOKE");
+        build.define("QVRPLAY_SMOKE", None);
+    }
     assert!(
-        Command::new(moc)
-            .args(["ui/bridge.cpp", "-o", &format!("{out}/bridge.moc")])
+        moc.args(["ui/bridge.cpp", "-o", &format!("{out}/bridge.moc")])
             .status()
             .unwrap()
             .success()
     );
-    let mut build = cc::Build::new();
     build.cpp(true).std("c++17").include(out);
     let is_windows = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
     if is_windows {
@@ -101,6 +113,7 @@ fn main() {
     if is_windows {
         // MinGW resolves import archives in order, after the bridge references them.
         for lib in [
+            "Qt6Widgets",
             "Qt6Quick",
             "Qt6Multimedia",
             "Qt6Qml",
@@ -119,6 +132,7 @@ fn main() {
 
 fn unix_libraries(build: &mut cc::Build) {
     for name in [
+        "Qt6Widgets",
         "Qt6Quick",
         "Qt6Multimedia",
         "libavformat",
