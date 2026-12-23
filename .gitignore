@@ -1,4 +1,5 @@
 /target
+/packaging/
 /INTERNAL.md
 
 # Locally downloaded weights and exports carry their own licenses
