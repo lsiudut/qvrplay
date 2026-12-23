@@ -38,6 +38,7 @@
 
     Timer {
         property int stage: -3
+        property int zoomToken: 0
         property string dir: OUTPUT_DIR
 
         function check(ok, label) {
@@ -208,7 +209,30 @@
                 // Give the compositor time to confirm each window state. On
                 // Wayland the requested state can change after the next frame.
                 interval = 400;
-                fullscreen(0);
+                let tile = tiles.itemAt(0);
+                let loader = tile.children.find(item => item.objectName === "overview");
+                if (!zoomToken) {
+                    zoomToken = tile.token;
+                    check(!loader.item, "Hide overview at fit");
+                    pointerEvents.mouseWheel(tile, tile.width / 2, tile.height / 2, Qt.NoButton, Qt.NoModifier, 0, 720, 1);
+                    return;
+                }
+                let map = loader.item;
+                check(!!map && tile.token === zoomToken && tile.zoom > 2.9, "Zoom without a second stream");
+                check(Math.abs((map.width - 10) / (map.height - 10) - 16/9) < 0.02, "Exclude letterboxing");
+                pointerEvents.mouseClick(map, map.width - 7, 7, Qt.LeftButton, Qt.NoModifier, 1);
+                check(Math.abs(tile.centerX + tile.fractionX / 2 - 1) < 0.001 &&
+                      Math.abs(tile.centerY - tile.fractionY / 2) < 0.001, "Click overview near top right edge");
+                pointerEvents.mousePress(map, map.width - 9, 9, Qt.LeftButton, Qt.NoModifier, 1);
+                pointerEvents.mouseMove(map, map.width * 0.65, map.height * 0.54, 1, Qt.LeftButton, Qt.NoModifier);
+                pointerEvents.mouseRelease(map, map.width * 0.65, map.height * 0.54, Qt.LeftButton, Qt.NoModifier, 1);
+                check(tile.centerX < 0.6 && tile.centerY > 0.6, "Drag viewport with grab offset");
+                scene.grabToImage(r => {
+                    check(r.saveToFile(dir + "/overview.png"), "Overview screenshot");
+                    pointerEvents.mouseWheel(tile, tile.width / 2, tile.height / 2, Qt.NoButton, Qt.NoModifier, 0, -1800, 1);
+                    check(!loader.item && tile.zoom === 1 && tile.centerX === 0.5, "Zoom out to fit");
+                    fullscreen(0);
+                });
             }
             if (stage === 5) {
                 check(solo === -1 && app.visibility === Window.Windowed, "Restore windowed grid");

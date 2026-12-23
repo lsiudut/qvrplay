@@ -1439,8 +1439,33 @@ ApplicationWindow {
                     readonly property bool hasFrame: video.sourceRect.width > 0
                     property string status: ""
                     property real zoom: 1
-                    property real panX: 0
-                    property real panY: 0
+                    // Store the focus in image coordinates, excluding letterboxing.
+                    // Recompute the crop when resizing, switching streams or going fullscreen.
+                    property point focusPoint: Qt.point(0.5, 0.5)
+                    readonly property rect picture: video.contentRect
+                    readonly property real fractionX: Math.min(1, viewport.width / Math.max(1, picture.width * zoom))
+                    readonly property real fractionY: Math.min(1, viewport.height / Math.max(1, picture.height * zoom))
+                    readonly property real centerX: bound(focusPoint.x, fractionX)
+                    readonly property real centerY: bound(focusPoint.y, fractionY)
+
+                    function bound(value, fraction) {
+                        return Math.max(fraction / 2, Math.min(1 - fraction / 2, value));
+                    }
+
+                    function centerOn(x, y) {
+                        focusPoint = Qt.point(bound(x, fractionX), bound(y, fractionY));
+                    }
+
+                    function zoomAt(delta, x, y) {
+                        if (!hasFrame || picture.width <= 0 || picture.height <= 0)
+                            return;
+                        const next = Math.max(1, Math.min(8, zoom * Math.pow(1.2, delta / 120)));
+                        const shift = 1 / zoom - 1 / next;
+                        const cx = centerX + (x - width / 2) * shift / picture.width;
+                        const cy = centerY + (y - height / 2) * shift / picture.height;
+                        zoom = next;
+                        centerOn(cx, cy);
+                    }
                     property bool sub: modelData.streams !== 1 && width * zoom * Screen.devicePixelRatio < 850 && height * zoom * Screen.devicePixelRatio < 600
                     property bool alert: !start && (now - (lastAlarm[modelData.id] || 0) < 6000 || indexEntries.some((e) => {
                         return e.id === modelData.id && e.event && e.start <= now && now - e.start < 6000;
@@ -1520,22 +1545,19 @@ ApplicationWindow {
                     }
 
                     Item {
+                        id: viewport
                         anchors.fill: parent
                         anchors.margins: 3
                         clip: true
 
                         Item {
-                            anchors.fill: parent
-                            transform: [
-                                Scale {
-                                    xScale: tile.zoom
-                                    yScale: tile.zoom
-                                },
-                                Translate {
-                                    x: tile.panX
-                                    y: tile.panY
-                                }
-                            ]
+                            id: pictureLayer
+                            width: viewport.width
+                            height: viewport.height
+                            transformOrigin: Item.TopLeft
+                            scale: tile.zoom
+                            x: width / 2 - (tile.picture.x + tile.centerX * tile.picture.width) * scale
+                            y: height / 2 - (tile.picture.y + tile.centerY * tile.picture.height) * scale
 
                             VideoOutput {
                                 id: video
@@ -1623,20 +1645,13 @@ ApplicationWindow {
 
                     MouseArea {
                         property point down
-                        property real px
-                        property real py
-
-                        function move(x, y) {
-                            tile.panX = Math.min(0, Math.max(x, width * (1 - tile.zoom)));
-                            tile.panY = Math.min(0, Math.max(y, height * (1 - tile.zoom)));
-                        }
+                        property point origin
 
                         anchors.fill: parent
                         onPressed: (m) => {
                             active = index;
                             down = Qt.point(m.x, m.y);
-                            px = tile.panX;
-                            py = tile.panY;
+                            origin = Qt.point(tile.centerX, tile.centerY);
                         }
                         onDoubleClicked: fullscreen(index)
                         onPositionChanged: (m) => {
@@ -1644,7 +1659,8 @@ ApplicationWindow {
                                 return ;
 
                             if (tile.zoom > 1) {
-                                move(px + m.x - down.x, py + m.y - down.y);
+                                tile.centerOn(origin.x + (down.x - m.x) / Math.max(1, tile.picture.width * tile.zoom),
+                                              origin.y + (down.y - m.y) / Math.max(1, tile.picture.height * tile.zoom));
                             } else if (solo < 0 && Math.hypot(m.x - down.x, m.y - down.y) > 8) {
                                 dragging = index;
                                 pointer = mapToItem(app.contentItem, m.x, m.y);
@@ -1656,10 +1672,77 @@ ApplicationWindow {
 
                         }
                         onCanceled: dragging = -1
-                        onWheel: (w) => {
-                            let old = tile.zoom;
-                            tile.zoom = Math.max(1, Math.min(8, old * Math.pow(1.2, w.angleDelta.y / 120)));
-                            move(w.x + (tile.panX - w.x) * tile.zoom / old, w.y + (tile.panY - w.y) * tile.zoom / old);
+                        onWheel: w => tile.zoomAt(w.angleDelta.y, w.x, w.y)
+                    }
+
+                    Loader {
+                        objectName: "overview"
+                        active: solo === tile.index && tile.watching && tile.zoom > 1 &&
+                                tile.hasFrame && tile.picture.width > 0 && tile.picture.height > 0
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        anchors.margins: 20
+                        sourceComponent: Rectangle {
+                            id: overview
+                            readonly property real ratio: Math.min(288 / tile.picture.width, 180 / tile.picture.height, 0.22)
+                            width: Math.round(tile.picture.width * ratio) + 10
+                            height: Math.round(tile.picture.height * ratio) + 10
+                            color: "#e6101721"
+                            radius: 8
+                            border.color: "#8096a6ba"
+
+                            // Sample the existing frame at thumbnail size, before
+                            // its pan/zoom transform. No second decoder or stream.
+                            ShaderEffectSource {
+                                id: miniature
+                                anchors.fill: parent
+                                anchors.margins: 5
+                                sourceItem: pictureLayer
+                                sourceRect: tile.picture
+                                textureSize: Qt.size(width * Screen.devicePixelRatio, height * Screen.devicePixelRatio)
+                                smooth: true
+
+                                Rectangle {
+                                    id: selection
+                                    width: parent.width * tile.fractionX
+                                    height: parent.height * tile.fractionY
+                                    x: parent.width * tile.centerX - width / 2
+                                    y: parent.height * tile.centerY - height / 2
+                                    color: "#1856e0c3"
+                                    border.color: accent
+                                    border.width: 2
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        anchors.margins: 2
+                                        color: "transparent"
+                                        border.color: "#a0060a10"
+                                    }
+                                }
+                                // Dim the four regions outside the current view.
+                                Rectangle { width: parent.width; height: selection.y; color: "#70060a10" }
+                                Rectangle { width: parent.width; anchors.top: selection.bottom; anchors.bottom: parent.bottom; color: "#70060a10" }
+                                Rectangle { width: selection.x; y: selection.y; height: selection.height; color: "#70060a10" }
+                                Rectangle { anchors.left: selection.right; anchors.right: parent.right; y: selection.y; height: selection.height; color: "#70060a10" }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    property point offset
+                                    cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                                    Accessible.name: app.t("Drag to pan or click to center the view")
+                                    onPressed: m => {
+                                        const dx = m.x / width - tile.centerX;
+                                        const dy = m.y / height - tile.centerY;
+                                        const inside = Math.abs(dx) <= tile.fractionX / 2 && Math.abs(dy) <= tile.fractionY / 2;
+                                        offset = inside ? Qt.point(dx, dy) : Qt.point(0, 0);
+                                        tile.centerOn(m.x / width - offset.x, m.y / height - offset.y);
+                                    }
+                                    onPositionChanged: m => {
+                                        if (pressed)
+                                            tile.centerOn(m.x / width - offset.x, m.y / height - offset.y);
+                                    }
+                                    onWheel: w => tile.zoomAt(w.angleDelta.y, tile.width / 2, tile.height / 2)
+                                }
+                            }
                         }
                     }
 
