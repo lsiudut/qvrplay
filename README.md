@@ -2,7 +2,7 @@
 
 An independent desktop viewer for **QNAP QVR Pro** on Linux, with an **experimental [Windows x64 build](docs/windows.md)**. Watch live cameras, replay the same moment from several angles, and export clips.
 
-![Four live cameras above a shared recording timeline](docs/live.png)
+![Dark theme showing four live cameras with timestamps and video bitrates above a shared recording timeline](docs/live.png)
 
 Drag cameras into the grid, double-click for full screen, or scroll to zoom. QVR Play switches streams as you resize the grid. On Linux, it supports VA-API decoding and zero-copy display via DMA-BUF.
 
@@ -17,7 +17,7 @@ Drag cameras into the grid, double-click for full screen, or scroll to zoom. QVR
 
 Click the timeline to seek all visible cameras together, or pick an alert to jump to the event. **Clip** selects 10 seconds before and 20 seconds after the alert. Adjust the range and choose **Export MP4** to save video without audio.
 
-![Replay with alert thumbnails and a 30-second clip selected on the loading bay camera](docs/alerts.png)
+![Light theme showing four cameras paused at the same moment, alert thumbnails and a 30-second clip selected for the loading bay](docs/alerts.png)
 
 *The screenshots use AI-generated camera scenes. The offline demo uses moving test patterns.*
 
