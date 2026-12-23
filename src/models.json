@@ -1,0 +1,17 @@
+[
+  {"name": "yolov8n", "onnx": {"bytes": 12851049, "sha256": "b2bc52f40e8e1c532427d5bde3575a5d5b571b739fab2c6df443733ed1589cbd"}, "pt": {"bytes": 6549796, "sha256": "f59b3d833e2ff32e194b5bb8e08d211dc7c5bdf144b90d2c8412c47ccfc83b36"}},
+  {"name": "yolov8s", "onnx": {"bytes": 44869837, "sha256": "111b9b7df6f1256ec4fa9c9258f10bd824a48da75f7bc575d2f2634c2171ebf7"}, "pt": {"bytes": 22588772, "sha256": "1f47a78bf100391c2a140b7ac73a1caae18c32779be7d310658112f7ac9aa78a"}},
+  {"name": "yolov8m", "onnx": {"bytes": 103809542, "sha256": "3aa21a2bbcb5e374a5802c05c0a68795470dbe67caf6eec15b1802e236692407"}, "pt": {"bytes": 52136884, "sha256": "5d4a90cdc7a21786cc59cd19778e9eafff836df9e2da32524737c7ee6efe4fe5"}},
+  {"name": "yolov8l", "onnx": {"bytes": 174960155, "sha256": "717d57246757ab2e8cdf9770d31987a1ce7fad4165b2820b3d99bc4798c0a75c"}, "pt": {"bytes": 87792836, "sha256": "64c9115303f6a25575f82200d1b22ec409fa6bd7d08d0313884fc20d919478cd"}},
+  {"name": "yolov8x", "onnx": {"bytes": 273089438, "sha256": "fd6787fbef379d84120e258b09742e8d378ea8fdc40e4b8754e11a905dff2f77"}, "pt": {"bytes": 136890692, "sha256": "3df4ada6b4dad6d657868f2fdf7faecfb34dcfccf3a25c4b82079064718524c8"}},
+  {"name": "yolo11n", "onnx": {"bytes": 10930182, "sha256": "634279b40c07c6391472c51ad45b81ebc48706a9a1fe72dd3396322acd0c053b"}, "pt": {"bytes": 5613764, "sha256": "0ebbc80d4a7680d14987a577cd21342b65ecfd94632bd9a8da63ae6417644ee1"}},
+  {"name": "yolo11s", "onnx": {"bytes": 38051729, "sha256": "21d6650c5097610c92c76ce5e4b717976059169eaea4962035b90c6a92c07a8f"}, "pt": {"bytes": 19313732, "sha256": "85a76fe86dd8afe384648546b56a7a78580c7cb7b404fc595f97969322d502d5"}},
+  {"name": "yolo11m", "onnx": {"bytes": 80673621, "sha256": "8a37b5c53ff642831aa454156b548ec2cf2537827445385c3e1c1b276cb666a3"}, "pt": {"bytes": 40684120, "sha256": "d5ffc1a674953a08e11a8d21e022781b1b23a19b730afc309290bd9fb5305b95"}},
+  {"name": "yolo11l", "onnx": {"bytes": 101744113, "sha256": "8237b045952af25c3c22d8b7424110e86342ea6cf2c4c32d1c096b864bc1b555"}, "pt": {"bytes": 51387343, "sha256": "9ebd0e09d59811db4b1d61e2bc6730649608b1ac47f8dd01e2da6bca7c20023f"}},
+  {"name": "yolo11x", "onnx": {"bytes": 228057867, "sha256": "a21552d23ff6eaab86eb6c0e9029da4b00944b75a54c504735f9f4ee38b74561"}, "pt": {"bytes": 114636239, "sha256": "7bc158aa95c0ebfdd87f70f01653c1131b93e92522dbe15c228bcd742e773a24"}},
+  {"name": "yolo26n", "onnx": {"bytes": 9941957, "sha256": "2e947b787d9e787b93a16772a5f55b1d4d8c4d86f53146149c5d6a642442d6f7"}, "pt": {"bytes": 5544453, "sha256": "9b09cc8bf347f0fc8a5f7657480587f25db09b34bf33b0652110fb03a8ad4fef"}},
+  {"name": "yolo26s", "onnx": {"bytes": 38291130, "sha256": "d26b65c432111eb95798cd2320603d4d75627605dbec6c6b7f98c499a80e7321"}, "pt": {"bytes": 20422725, "sha256": "646f8bc3fe0a656803d95c294f7852321748cb29d13466a1af8862e2db384a1b"}},
+  {"name": "yolo26m", "onnx": {"bytes": 81963157, "sha256": "5631854916f5d8418169580cde05647f3a1483b21a5026567f122c1fedab973d"}, "pt": {"bytes": 44255705, "sha256": "401cea9ab23ad19246ff7744859816bc599f350e93c9dd30367b6f0a0745d0b7"}},
+  {"name": "yolo26l", "onnx": {"bytes": 99613335, "sha256": "d32e8d2b3e5c7c591865d372712e42a88ff5bbc518f3bd83ad3621668de89f7a"}, "pt": {"bytes": 53211173, "sha256": "9fe3c544f2b19bebad7ea41e76d7ad3d88b7c2f10d11d24430c5311f6b32db26"}},
+  {"name": "yolo26x", "onnx": {"bytes": 223287479, "sha256": "88568299de91d4967f239a062c9f1619f695ebd05de73cd66b8f589591aaeb0a"}, "pt": {"bytes": 118667365, "sha256": "9fdd44a31c504547ffb81d2c6d9e6dac3493c8eaa8b0398d3f43bae6c7003e92"}}
+]

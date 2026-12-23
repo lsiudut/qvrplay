@@ -1,6 +1,10 @@
 /target
 /INTERNAL.md
 
+# Locally downloaded weights and exports carry their own licenses
+*.pt
+*.onnx
+
 # Local recorder settings, diagnostics and exported footage
 qvrplay.log*
 qvrplay-cameras.json

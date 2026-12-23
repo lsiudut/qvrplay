@@ -51,7 +51,7 @@ Open **Settings → Appearance** on either window. Choose **Dark** or **Light** 
 Right-click a live or replay tile to expand it, save a snapshot, pause or resume the grid, reset zoom, close the camera or switch YOLO on and off for that camera. Detection starts off. It needs two local files, a runtime library and your chosen model. Neither is included in the player.
 
 1. Install the CPU version of [ONNX Runtime](https://github.com/microsoft/onnxruntime/releases) 1.20 or newer. On Linux, install your distribution’s package providing `libonnxruntime.so` or set `ORT_DYLIB_PATH` to the absolute path of the library. On Windows x64, put `onnxruntime.dll` from the official Windows x64 package beside `qvrplay.exe`.
-2. In **Settings → YOLO**, choose a trusted **.onnx** object detection model. Start with a small model such as YOLOv8n or YOLO11n. If you have Ultralytics installed, you can [export your own weights](https://docs.ultralytics.com/integrations/onnx/) with `yolo export model=yolo11n.pt format=onnx imgsz=640`. Check the model’s license before use.
+2. In **Settings → YOLO**, choose a trusted **.onnx** object detection model. Start with a small model such as YOLOv8n or YOLO11n. You can [download one in the player](#download-a-yolo-model) or [export your own weights](https://docs.ultralytics.com/integrations/onnx/).
 3. Keep the **40%** minimum confidence or raise it to reduce false positives. Leave **Object labels** blank to see all classes. For a narrower selection, enter comma-separated labels from the model, for example `person, bicycle, car, truck, dog, cat`. Matching ignores case. A model without label metadata displays numeric IDs such as `#0`.
 4. Choose **Apply**, then right-click a tile and select **Enable YOLO**. The YOLO badge shows how many objects passed the filters. **Disable YOLO** stops sampling that feed. Closing a camera clears its selection. The model path and filters are saved, and each new session starts with detection off.
 
@@ -62,6 +62,19 @@ Detection runs locally on the CPU. One worker samples up to about two frames per
 The player keeps its existing decoder and display path. With DMA-BUF, each sampled frame requires a full-resolution readback. The worker scales its video planes to fit the model before inference. Other frames and feeds do not need that extra copy. No additional stream is opened.
 
 Use an FP32 model with one RGB input in NCHW layout, batch size one, and one detection output. Supported layouts include YOLOv8/11 class scores with center and size coordinates and end-to-end rows with corner coordinates, score and class ID. Dynamic image dimensions default to 640. Segmentation, pose, classification and native PyTorch files are unsupported.
+
+### Download a YOLO model
+
+Open **Settings → YOLO → Get models…** from the login window or the camera grid. Pick YOLOv8, YOLO11 or YOLO26, then choose N, S, M, L or X. Start with **YOLO11 S** at **640 × 640**. Larger models and higher resolutions need more CPU. A high resolution cannot recover detail missing from a low-resolution camera substream.
+
+- **640 px** downloads an official ONNX file directly. No Python or export tools are required.
+- **Other resolutions** from 320 to 2048 in steps of 32 use the official weights and a local CPU export. Install [uv](https://docs.astral.sh/uv/getting-started/installation/) with `uvx` on your PATH and ONNX Runtime first. The first custom export can download several hundred MB of tools.
+
+Click **Download** to start. **Cancel** stops the transfer or export. If you leave the library, the download continues. Return to the same selection and choose **Use model** to reuse a local copy. Click **Apply** to save the model choice. The player reads the input resolution automatically. Camera detection stays opt-in.
+
+Files are saved under `$XDG_DATA_HOME/qvrplay/models/ultralytics-v8.4.0` (usually `~/.local/share/qvrplay/models/ultralytics-v8.4.0`) or `%LOCALAPPDATA%\qvrplay\models\ultralytics-v8.4.0` on Windows. The player verifies SHA-256 digests against the [official release](https://github.com/ultralytics/assets/releases/tag/v8.4.0) before installing ONNX files or passing weights to the exporter. If verification of an installed model fails, move that file out of the folder and download it again.
+
+The models and exporter have [separate license terms](https://www.ultralytics.com/license), including [AGPL-3.0](https://github.com/ultralytics/ultralytics/blob/main/LICENSE) for the community release. Check those terms before deployment or redistribution. Neither is bundled with QVR Play.
 
 ## Camera health
 

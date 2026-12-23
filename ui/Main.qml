@@ -65,6 +65,60 @@ ApplicationWindow {
               animations: animations, show_timestamp: showTimestamp, show_bitrate: showBitrate});
     }
 
+    // Both settings windows share a single download. A completed file only
+    // changes the draft while the user is still in the model library.
+    QtObject {
+        id: modelStore
+        property var catalog: []
+        property var installed: []
+        property bool uv: false
+        property string family: "yolo11"
+        property string variant: "s"
+        property int size: 640
+        property int job: 0
+        property int percent: 0
+        property string phase: ""
+        property string error: ""
+        readonly property string name: family + variant
+        readonly property string file: name + "-" + size + ".onnx"
+        readonly property var selected: catalog.find(m => m.name === name)
+        readonly property bool cached: installed.includes(file)
+        readonly property bool needsUv: size !== 640 && !cached && !uv
+        readonly property string megabytes: selected ? ((size === 640 ? selected.onnx : selected.pt) / 1000000).toFixed(1) + " MB" : ""
+        onFileChanged: error = ""
+
+        function fetch() {
+            if (job || !selected || needsUv)
+                return;
+            error = "";
+            percent = 0;
+            phase = cached ? "Verifying model" : "Downloading";
+            job = ++app.serial;
+            app.send({op: "modelFetch", token: job, name: name, size: size});
+        }
+        function cancel() {
+            phase = "Cancelling";
+            app.send({op: "modelCancel", token: job});
+        }
+        function finish(e) {
+            if (e.token !== job)
+                return;
+            job = 0;
+            phase = "";
+            error = e.error || "";
+            if (!e.path)
+                return;
+            if (!cached)
+                installed = installed.concat(file);
+            if (app.previewSettings?.libraryOpen) {
+                app.previewSettings.modelFile = e.path;
+                app.previewSettings.libraryOpen = false;
+            } else if (app.connected) {
+                app.toast("Model ready in Settings → YOLO");
+            }
+        }
+    }
+
     // Keep at most one sample in flight across the wall. A slow model reduces
     // the sampling rate instead of building a queue of old video frames.
     Timer {
@@ -1035,6 +1089,20 @@ ApplicationWindow {
                 accentName = e.general.accent;
                 parallelRequests = e.general.parallel;
                 softwareOnly = e.softwareOnly;
+                break;
+            case "modelList":
+                modelStore.catalog = e.catalog;
+                modelStore.installed = e.installed;
+                modelStore.uv = e.uv;
+                break;
+            case "modelProgress":
+                if (e.token === modelStore.job && modelStore.phase !== "Cancelling") {
+                    modelStore.phase = e.phase;
+                    modelStore.percent = e.percent;
+                }
+                break;
+            case "modelDone":
+                modelStore.finish(e);
                 break;
             case "detections":
                 detector.finish(e);
@@ -3730,6 +3798,172 @@ ApplicationWindow {
         }
     }
 
+    component ModelChoice: Action {
+        Layout.fillWidth: true
+        Layout.preferredWidth: 1
+        leftPadding: 2
+        rightPadding: 2
+        enabled: !modelStore.job
+        Accessible.checkable: true
+        Accessible.checked: primary
+    }
+
+    component ModelLibrary: ColumnLayout {
+        id: library
+        signal back()
+        spacing: 8
+        Txt {
+            text: app.t("Model library")
+            font.pixelSize: 21
+            font.weight: Font.DemiBold
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            Repeater {
+                model: ["YOLOv8", "YOLO11", "YOLO26"]
+                ModelChoice {
+                    required property string modelData
+                    text: modelData
+                    primary: modelStore.family === text.toLowerCase()
+                    onClicked: modelStore.family = text.toLowerCase()
+                }
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            Repeater {
+                model: ["n", "s", "m", "l", "x"]
+                ModelChoice {
+                    required property string modelData
+                    text: modelData.toUpperCase()
+                    primary: modelStore.variant === modelData
+                    onClicked: modelStore.variant = modelData
+                }
+            }
+        }
+        Caption {
+            Layout.fillWidth: true
+            text: app.t("N is fastest. Larger models use more CPU and memory.")
+            wrapMode: Text.WordWrap
+        }
+        Rectangle { Layout.fillWidth: true; height: 1; color: app.line }
+        RowLayout {
+            Layout.fillWidth: true
+            Txt {
+                Layout.fillWidth: true
+                text: app.t("Input resolution")
+                font.weight: Font.DemiBold
+            }
+            Action {
+                text: "−"
+                Accessible.name: app.t("Decrease resolution")
+                enabled: !modelStore.job && modelStore.size > 320
+                autoRepeat: true
+                onClicked: modelStore.size -= 32
+            }
+            Txt {
+                Layout.preferredWidth: 95
+                horizontalAlignment: Text.AlignHCenter
+                text: modelStore.size + " × " + modelStore.size
+                color: app.accentInk
+            }
+            Action {
+                text: "+"
+                Accessible.name: app.t("Increase resolution")
+                enabled: !modelStore.job && modelStore.size < 2048
+                autoRepeat: true
+                onClicked: modelStore.size += 32
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            Repeater {
+                model: [320, 640, 960, 1280, 1920]
+                ModelChoice {
+                    required property int modelData
+                    text: modelData
+                    primary: modelStore.size === modelData
+                    onClicked: modelStore.size = modelData
+                }
+            }
+        }
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            color: app.surface
+            radius: 8
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 10
+                spacing: 4
+                RowLayout {
+                    Layout.fillWidth: true
+                    Txt {
+                        Layout.fillWidth: true
+                        text: modelStore.file
+                        font.weight: Font.DemiBold
+                    }
+                    Caption {
+                        color: app.accentInk
+                        text: modelStore.cached ? app.t("Installed") : modelStore.megabytes
+                    }
+                }
+                Caption {
+                    Layout.fillWidth: true
+                    color: modelStore.error || modelStore.needsUv ? app.danger : app.muted
+                    wrapMode: Text.WordWrap
+                    text: modelStore.job ? app.t(modelStore.phase) +
+                              (modelStore.phase === "Downloading" ? "  " + modelStore.percent + "%" : "") :
+                          modelStore.error ? app.t(modelStore.error) :
+                          modelStore.cached ? app.t("Ready to use offline.") :
+                          modelStore.needsUv ? app.t("Custom sizes need uvx. Install uv or choose 640 px.") :
+                          modelStore.size === 640 ? app.t("Direct ONNX download from Ultralytics on GitHub. No Python required.") :
+                          app.t("Downloads weights and runs uvx locally. The first export downloads several hundred MB of tools.")
+                }
+                Rectangle {
+                    visible: !!modelStore.job
+                    Layout.fillWidth: true
+                    height: 5
+                    radius: 3
+                    color: app.line
+                    Rectangle {
+                        height: parent.height
+                        radius: 3
+                        color: app.accentInk
+                        width: parent.width * modelStore.percent / 100
+                    }
+                }
+            }
+        }
+        Caption {
+            text: app.t("Ultralytics license · AGPL-3.0 or Enterprise") + " ↗"
+            color: app.accentInk
+            font.underline: licenseLink.containsMouse
+            MouseArea {
+                id: licenseLink
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                hoverEnabled: true
+                onClicked: Qt.openUrlExternally("https://www.ultralytics.com/license")
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            Action {
+                text: app.t("Back")
+                flatStyle: true
+                onClicked: library.back()
+            }
+            Item { Layout.fillWidth: true }
+            Action {
+                text: modelStore.job ? app.t("Cancel") : modelStore.cached ? app.t("Use model") : app.t("Download")
+                primary: !modelStore.job
+                enabled: modelStore.phase !== "Cancelling" && !!modelStore.selected && !modelStore.needsUv
+                onClicked: modelStore.job ? modelStore.cancel() : modelStore.fetch()
+            }
+        }
+    }
+
     component SettingsPanel: Popup {
         id: settingsPopup
 
@@ -3745,6 +3979,8 @@ ApplicationWindow {
         property string folder: ""
         property string modelFile: ""
         property int confidence: 40
+        property bool libraryOpen: false
+        onLibraryOpenChanged: if (libraryOpen) app.send({op: "modelList"})
         readonly property bool dirty: folder !== app.snapshotDir || selectedLanguage !== app.language ||
             modelFile !== app.yoloModel || confidence !== app.yoloConfidence || classes.text.trim() !== app.yoloClasses ||
             limit !== app.parallelRequests || hardware !== app.hardwareAcceleration ||
@@ -3792,6 +4028,7 @@ ApplicationWindow {
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         onAboutToShow: {
             folder = app.snapshotDir;
+            libraryOpen = false;
             modelFile = app.yoloModel;
             classes.text = app.yoloClasses;
             confidence = app.yoloConfidence;
@@ -3816,6 +4053,7 @@ ApplicationWindow {
         }
 
         ColumnLayout {
+            visible: !settingsPopup.libraryOpen
             anchors.fill: parent
             spacing: 8
 
@@ -4136,14 +4374,23 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 spacing: 7
-                Txt {
-                    text: app.t("Local object detection")
-                    font.weight: Font.DemiBold
+                RowLayout {
+                    Layout.fillWidth: true
+                    Txt {
+                        Layout.fillWidth: true
+                        text: app.t("Local object detection")
+                        font.weight: Font.DemiBold
+                    }
+                    Action {
+                        text: modelStore.job ? app.t("Downloading") + "…" : app.t("Get models…")
+                        primary: !settingsPopup.modelFile
+                        onClicked: settingsPopup.libraryOpen = true
+                    }
                 }
                 Caption {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
-                    text: app.t("Choose a trusted YOLO detection model, then right-click a feed and select Enable YOLO. Only enabled feeds are sampled.")
+                    text: app.t("Apply the model, then right-click a feed and choose Enable YOLO.")
                 }
                 FileDialog {
                     id: modelPicker
@@ -4247,6 +4494,11 @@ ApplicationWindow {
                     onClicked: settingsPopup.apply()
                 }
             }
+        }
+        ModelLibrary {
+            anchors.fill: parent
+            visible: settingsPopup.libraryOpen
+            onBack: settingsPopup.libraryOpen = false
         }
     }
 

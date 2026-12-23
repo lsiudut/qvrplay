@@ -7,6 +7,7 @@ mod detection;
 mod downloads;
 mod events;
 mod media;
+mod models;
 mod mux;
 mod qvr;
 mod recent;
@@ -26,6 +27,7 @@ struct State {
     q: Option<Arc<Qvr>>,
     jobs: HashMap<i64, Cancel>,
     histories: HashMap<i64, Arc<media::step::History>>,
+    model_job: Option<models::Job>,
 }
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Default::default);
 static EVENTS: Mutex<VecDeque<CString>> = Mutex::new(VecDeque::new());
@@ -67,6 +69,17 @@ extern "C" fn request(s: *const c_char) {
     let mut state = STATE.lock().unwrap();
     let token = m["token"].as_i64().unwrap_or_default();
     match m["op"].as_str().unwrap_or("") {
+        "modelList" => {
+            thread::spawn(models::list);
+        }
+        "modelFetch" => {
+            state.model_job = Some(models::Job::start(token, m));
+        }
+        "modelCancel" => {
+            if let Some(job) = &state.model_job {
+                job.cancel(token);
+            }
+        }
         "settings" => {
             let Ok(mut general) = serde_json::from_value::<settings::General>(m.clone()) else {
                 return;
@@ -330,5 +343,9 @@ fn main() {
         .and_then(|dir| CString::new(dir.join("window.ini").as_os_str().as_encoded_bytes()).ok())
         .unwrap_or_default();
     let status = unsafe { run_ui(qml.as_ptr(), settings.as_ptr()) };
+    let job = STATE.lock().unwrap().model_job.take();
+    if let Some(job) = job {
+        job.shutdown();
+    }
     std::process::exit(status)
 }

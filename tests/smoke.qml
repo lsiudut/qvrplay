@@ -597,6 +597,25 @@
             }
             if (stage === 31) {
                 check(gridSettings.opened && findControl(gridSettings, "YOLO").checked, "Detection tab");
+                clickControl(gridSettings, "Get models…");
+            }
+            if (stage === 32) {
+                check(gridSettings.libraryOpen && modelStore.catalog.length === 15, "Built-in model library");
+                clickControl(gridSettings, "YOLO26");
+                clickControl(gridSettings, "M");
+                clickControl(gridSettings, "1280");
+                check(modelStore.file === "yolo26m-1280.onnx", "Model and input resolution");
+                clickControl(gridSettings, "Increase resolution");
+                check(modelStore.size === 1312, "Custom input step");
+                clickControl(gridSettings, "640");
+                check(findControl(gridSettings, "Download").enabled && !modelStore.job, "No automatic downloads");
+                gridSettings.contentItem.parent.grabToImage(r => {
+                    check(r.saveToFile(dir + "/models.png"), "Model library screenshot");
+                    clickControl(gridSettings, "Back");
+                });
+            }
+            if (stage === 33) {
+                check(!gridSettings.libraryOpen && !gridSettings.modelFile, "Browsing keeps model unchanged");
                 gridSettings.modelFile = dir + "/missing.onnx";
                 gridSettings.confidence = 65;
                 clickControl(gridSettings, "Apply");
@@ -605,12 +624,12 @@
                 zoomToken = tile.token;
                 pointerEvents.mouseClick(tile, tile.width / 2, tile.height / 2, Qt.RightButton, Qt.NoModifier, 1);
             }
-            if (stage === 32) {
+            if (stage === 34) {
                 clickControl(feedMenu, "Enable YOLO");
                 check(tiles.itemAt(2).detecting && !tiles.itemAt(1).detecting, "Per-camera opt in");
                 interval = 650;
             }
-            if (stage === 33) {
+            if (stage === 35) {
                 check(!detector.feeds.length && !detector.job && notice.startsWith("Cannot open the YOLO model"),
                       "Bad model stops detection");
                 check(tiles.itemAt(2).token === zoomToken && tiles.itemAt(2).hasFrame, "Stream uninterrupted");

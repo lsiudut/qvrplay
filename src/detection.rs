@@ -88,6 +88,12 @@ fn runtime() -> Result<&'static ort::environment::Environment> {
     if let Some(env) = ENV.get() {
         return Ok(env);
     }
+    // A custom export may be checked while another camera starts inference.
+    static INIT: Mutex<()> = Mutex::new(());
+    let _guard = INIT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(env) = ENV.get() {
+        return Ok(env);
+    }
     let override_path = std::env::var_os("ORT_DYLIB_PATH").map(PathBuf::from);
     #[cfg(windows)]
     let default = std::env::current_exe()
@@ -102,6 +108,14 @@ fn runtime() -> Result<&'static ort::environment::Environment> {
         .build()
         .map_err(|_| RUNTIME)?;
     Ok(ENV.get_or_init(|| env))
+}
+
+pub fn check_export(path: &Path, size: usize) -> Result<()> {
+    let detector = Detector::open(path.to_str().ok_or(MODEL)?)?;
+    if detector.size != [size, size] || detector.labels.len() != 80 {
+        return Err(FORMAT);
+    }
+    Ok(())
 }
 
 struct Detector {

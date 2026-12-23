@@ -8,7 +8,7 @@ Drag cameras into the grid, double-click for full screen, or scroll to zoom. QVR
 
 ## What’s new
 
-- Right-click a feed for camera controls and optional **[local YOLO detection](docs/guide.md#local-object-detection)**. Choose an ONNX model, confidence threshold and object labels in Settings.
+- Right-click a feed for camera controls and optional **[local YOLO detection](docs/guide.md#local-object-detection)**. Choose your own ONNX file or [download a model](docs/guide.md#download-a-yolo-model) from Settings → YOLO.
 - Spot **inactive cameras** and feeds that reconnect four or more times in an hour. Tiles turn black during recording gaps.
 - Press **Space** to pause, click **‹** or **›** to step one frame, and press **S** to save the displayed frame as a PNG. A green ✓ confirms the save. A red × means it failed.
 - Choose **animated fullscreen transitions** and optionally keep the other feeds connected.
