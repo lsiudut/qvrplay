@@ -151,9 +151,16 @@ public:
     if (!grid) {
       grid = window;
       // Read size and state together once Qt has applied the window change.
-      for (auto signal : {&QWindow::xChanged, &QWindow::yChanged,
-                          &QWindow::widthChanged, &QWindow::heightChanged})
-        connect(grid, signal, this, &Bridge::captureGrid, Qt::QueuedConnection);
+      // MinGW can put import thunks in a signal initializer list, which
+      // prevents Qt from looking up the signals in QWindow's metaobject.
+      connect(grid, &QWindow::xChanged, this, &Bridge::captureGrid,
+              Qt::QueuedConnection);
+      connect(grid, &QWindow::yChanged, this, &Bridge::captureGrid,
+              Qt::QueuedConnection);
+      connect(grid, &QWindow::widthChanged, this, &Bridge::captureGrid,
+              Qt::QueuedConnection);
+      connect(grid, &QWindow::heightChanged, this, &Bridge::captureGrid,
+              Qt::QueuedConnection);
       connect(grid, &QWindow::visibilityChanged, this, &Bridge::captureGrid,
               Qt::QueuedConnection);
     }
