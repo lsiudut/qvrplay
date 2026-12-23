@@ -15,6 +15,8 @@ jobs:
   windows:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    outputs:
+      artifact: ${{ steps.package.outputs.name }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -33,10 +35,34 @@ jobs:
           unzip -tq "$zip"
           unzip -p "$zip" "QVRPlay-$QVRPLAY_VERSION-win64/qvrplay.exe" > "$RUNNER_TEMP/qvrplay.exe"
           grep -aFq "$QVRPLAY_VERSION" "$RUNNER_TEMP/qvrplay.exe"
+      - id: package
+        run: echo "name=QVRPlay-$QVRPLAY_VERSION-win64" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: QVRPlay-${{ env.QVRPLAY_VERSION }}-win64
+          name: ${{ steps.package.outputs.name }}
           path: ${{ runner.temp }}/work/windows/QVRPlay-${{ env.QVRPLAY_VERSION }}-win64.zip
           compression-level: 0
           retention-days: 7
           if-no-files-found: error
+
+  check-runtime:
+    needs: windows
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: ${{ needs.windows.outputs.artifact }}
+      - name: Load the packaged CPU runtime on Windows
+        shell: pwsh
+        env:
+          PACKAGE: ${{ needs.windows.outputs.artifact }}
+        run: |
+          Expand-Archive -LiteralPath "$env:PACKAGE.zip" -DestinationPath .
+          Set-Location -LiteralPath $env:PACKAGE
+          Remove-Item Env:ORT_DYLIB_PATH -ErrorAction SilentlyContinue
+          $process = Start-Process .\qvrplay.exe -ArgumentList '--check-onnx','--debug' -PassThru -Wait
+          Get-Content qvrplay.log
+          if ($process.ExitCode -ne 0 -or !(Select-String -Quiet -Path qvrplay.log -Pattern 'ONNX Runtime session builder ready')) {
+            throw 'The packaged ONNX Runtime could not initialize.'
+          }

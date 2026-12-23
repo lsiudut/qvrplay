@@ -5,7 +5,7 @@ A push to `main` or a pull request runs the builds affected by the changed paths
 | Workflow | Checks | Preview |
 | --- | --- | --- |
 | [Linux](../.github/workflows/linux.yml) | Rust tests, four-camera playback, bundled ONNX Runtime, embedded version | x86-64 AppImage |
-| [Windows](../.github/workflows/windows.yml) | MinGW cross-build, DLL dependencies, ZIP integrity, embedded version | Experimental unsigned x64 ZIP |
+| [Windows](../.github/workflows/windows.yml) | MinGW cross-build, DLL dependencies, ZIP integrity, embedded version, ONNX Runtime initialization on Windows | Experimental unsigned x64 ZIP |
 | [Android](../.github/workflows/android.yml) | Unit tests, lint, ARM64 library, version, debug signature | ARM64 debug APK |
 
 ## Configure releases once

@@ -309,6 +309,14 @@ fn main() {
         return;
     }
     diagnostics::init();
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some("--check-onnx") {
+        if let Err(message) = detection::check_runtime() {
+            trace!("{message}");
+            std::process::exit(1);
+        }
+        return;
+    }
     qvr::set_logger(diagnostics::write);
     if *demo::ENABLED {
         qvr::install_fixture(demo::response);

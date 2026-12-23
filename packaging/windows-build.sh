@@ -27,6 +27,14 @@ if [ ! -f "$dir/ffmpeg/.complete" ] || [ "$project/packaging/windows-ffmpeg.sh" 
         touch "$QVRPLAY_FFMPEG_DIR/.complete"
     )
 fi
+# Keep inference optional at runtime, but include a verified CPU build in the ZIP.
+ort=onnxruntime-win-x64-1.32.0
+export QVRPLAY_ORT_ZIP="$dir/$ort.zip"
+if [ ! -f "$QVRPLAY_ORT_ZIP" ]; then
+    curl -fsSL --retry 3 "https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/$ort.zip" -o "$QVRPLAY_ORT_ZIP.part"
+    mv "$QVRPLAY_ORT_ZIP.part" "$QVRPLAY_ORT_ZIP"
+fi
+echo "aaa1d04fcf86bd31e84b90bc0cbde80e632bd0720dcc5d8ba05c4fe45c09d127  $QVRPLAY_ORT_ZIP" | sha256sum -c -
 QVRPLAY_VERSION=${QVRPLAY_VERSION:-$(python3 tools/version.py)}
 export QVRPLAY_VERSION
 cargo build --release --locked --target "$target"

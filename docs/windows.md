@@ -7,7 +7,22 @@ This is an experimental, unsigned build for 64-bit Windows 10 and 11. Extract th
 - Run **Debug.cmd** to log diagnostics in `qvrplay.log`. Close the player before switching modes.
 - Run **OpenGL.cmd** for CPU decoding and OpenGL display. This also works for an initial test in Wine.
 - If the video is blank or the UI freezes, try **Software.cmd**. It disables hardware decoding and uses Qt’s software renderer for this launch.
-- For optional [YOLO detection](guide.md#local-object-detection), place the x64 ONNX Runtime DLL beside the player and choose an ONNX detection model in Settings.
+- For optional [YOLO detection](guide.md#local-object-detection), choose a model in **Settings → YOLO**. The ZIP includes Microsoft’s x64 CPU runtime. Right-click a feed to enable detection.
+
+## Troubleshoot YOLO
+
+Extract the entire ZIP into a fresh folder. Keep `onnxruntime.dll` and `onnxruntime_providers_shared.dll` beside `qvrplay.exe`. Install or repair the [Microsoft Visual C++ x64 Redistributable](https://aka.ms/vc14/vc_redist.x64.exe) if the runtime fails to load. Restart the player afterwards.
+
+To test loading without a model or recorder, open PowerShell in the extracted folder and run
+
+```powershell
+Start-Process .\qvrplay.exe -ArgumentList '--check-onnx','--debug' -Wait
+Get-Content .\qvrplay.log -Tail 6
+```
+
+Look for `ONNX Runtime session builder ready`. Windows error 126 can mean a missing dependency even when the DLL is present. Error 193 can indicate a wrong architecture. If you set `ORT_DYLIB_PATH`, clear it to test the bundled copy.
+
+## Playback
 
 The tile label shows **D3D11VA** when FFmpeg delivers hardware-decoded frames and **CPU** otherwise. Windows transfers decoded frames through system memory for display. The Linux DMA-BUF path is platform-specific.
 
@@ -31,7 +46,7 @@ Start with one live tile, then add a second and double-click to switch between g
 
 ## Cross-build from Linux
 
-The build script targets Arch Linux with a recent Rust toolchain, MinGW-w64 GCC and binutils, Python 3, Bash, curl, 7-Zip, tar, make, NASM, a native C compiler and Qt 6.12.1 host tools. It downloads checksum-pinned Qt 6.12.1 MinGW archives and FFmpeg 9.1 sources. Run from the project root.
+The build script targets Arch Linux with a recent Rust toolchain, MinGW-w64 GCC and binutils, Python 3, Bash, curl, 7-Zip, tar, make, NASM, a native C compiler and Qt 6.12.1 host tools. It downloads checksum-pinned Qt 6.12.1 MinGW archives and FFmpeg 9.1 sources, plus the ONNX Runtime 1.32.0 CPU ZIP. Run from the project root.
 
 ```sh
 rustup target add x86_64-pc-windows-gnu
@@ -44,4 +59,4 @@ The demo video is embedded in the player. The Windows build uses shared FFmpeg l
 
 ## Components
 
-QVR Play uses the MIT License. This package dynamically links [Qt 6.12.1](https://download.qt.io/archive/qt/6.12/6.12.1/submodules/) and [FFmpeg 9.1](https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz). The links provide upstream sources. See the licenses directory for third-party notices and the included windows-ffmpeg.sh for the FFmpeg configuration.
+QVR Play uses the MIT License. This package dynamically links [Qt 6.12.1](https://download.qt.io/archive/qt/6.12/6.12.1/submodules/) and [FFmpeg 9.1](https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz). The links provide upstream sources. ONNX Runtime 1.32.0 is bundled under the MIT license. See the licenses directory for third-party notices and the included windows-ffmpeg.sh for the FFmpeg configuration.

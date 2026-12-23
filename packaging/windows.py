@@ -27,6 +27,16 @@ def crate_notices(root, dest):
                     stream.write(path.read_bytes() + b"\n")
 
 
+def bundle_onnx(out, archive):
+    notices = out / "licenses" / "onnxruntime"
+    notices.mkdir()
+    with zipfile.ZipFile(archive) as source:
+        for name in ("onnxruntime.dll", "onnxruntime_providers_shared.dll"):
+            (out / name).write_bytes(source.read(f"{archive.stem}/lib/{name}"))
+        for name in ("LICENSE", "ThirdPartyNotices.txt", "VERSION_NUMBER"):
+            (notices / name).write_bytes(source.read(f"{archive.stem}/{name}"))
+
+
 def imports(binary):
     dump = subprocess.check_output(["x86_64-w64-mingw32-objdump", "-p", binary])
     return re.findall(r"DLL Name: (\S+)", dump.decode(errors="replace"))
@@ -110,6 +120,7 @@ def main():
     shutil.copyfile(root / "docs/windows.md", out / "README.md")
     shutil.copyfile(root / "packaging/windows-ffmpeg.sh", out / "windows-ffmpeg.sh")
     shutil.copytree(os.environ["QVRPLAY_NOTICES"], out / "licenses")
+    bundle_onnx(out, Path(os.environ["QVRPLAY_ORT_ZIP"]))
     crate_notices(root, out / "licenses" / "Rust-dependencies.txt")
     with zipfile.ZipFile(out.with_name(out.name + ".zip"), "x", zipfile.ZIP_DEFLATED) as archive:
         for file in sorted(out.rglob("*")):

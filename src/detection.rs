@@ -14,6 +14,9 @@ use std::{
 };
 
 const RUNTIME: &str = "Cannot initialize ONNX Runtime. See terminal output for details.";
+#[cfg(windows)]
+const LOAD: &str = "Cannot load ONNX Runtime. Extract the full Windows ZIP and install the Microsoft Visual C++ x64 Redistributable.";
+#[cfg(not(windows))]
 const LOAD: &str = "Cannot load ONNX Runtime 1.20+. See terminal output for details.";
 const MODEL: &str = "Cannot open the YOLO model. Check the file in Settings.";
 const FORMAT: &str = "Unsupported model. Choose a YOLO detection model exported as FP32 ONNX.";
@@ -102,6 +105,13 @@ fn runtime() -> Result<&'static ort::environment::Environment> {
     Ok(ENV.get_or_init(|| env))
 }
 
+#[cfg(windows)]
+pub fn check_runtime() -> Result<()> {
+    Session::builder(runtime()?).map_err(runtime_error)?;
+    trace!("ONNX Runtime session builder ready");
+    Ok(())
+}
+
 fn runtime_error(error: impl std::fmt::Display) -> &'static str {
     eprintln!("ONNX Runtime initialization failed: {error}");
     RUNTIME
@@ -130,7 +140,7 @@ fn load_runtime() -> Result<ort::environment::EnvironmentBuilder> {
     ];
     for (source, path) in candidates {
         let Some(path) = path else { continue };
-        match ort::init_from(path) {
+        match ort::init_from(&path) {
             Ok(builder) => {
                 trace!("ONNX Runtime loaded source={source}");
                 return Ok(builder);
@@ -141,6 +151,12 @@ fn load_runtime() -> Result<ort::environment::EnvironmentBuilder> {
                     && let Some(reason) = std::error::Error::source(loader)
                 {
                     eprintln!("ONNX Runtime ({source}): {error}: {reason}");
+                    // libloading's WindowsError contains only the OS error code.
+                    #[cfg(windows)]
+                    trace!(
+                        "ONNX Runtime source={source} dll_present={} Windows error={reason:?}",
+                        path.is_file()
+                    );
                 } else {
                     eprintln!("ONNX Runtime ({source}): {error}");
                 }
