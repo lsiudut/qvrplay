@@ -69,6 +69,14 @@ pub fn response(r: RequestBuilder) -> Result<Response> {
             let cams:Vec<_>=["North gate","Workshop","Loading bay","Courtyard"].into_iter().enumerate().map(|(i,name)|json!({"name":name,"guid":format!("demo{i}"),"video_resolution_setting":"480x270","frame_rate_setting":"10"})).collect();
             json!({"datas":cams}).to_string().into_bytes()
         }
+        "/qvrpro/logs/logs" => {
+            let start: i64 = query("start_time").parse()?;
+            let mut rows = vec![];
+            if start.div_euclid(86_400_000).rem_euclid(3) == 0 {
+                rows.push(json!({"global_channel_id":"demo0","UTC_time":start+1000,"log_type":3}));
+            }
+            json!({"code":200,"items":rows}).to_string().into_bytes()
+        }
         p if p.ends_with("/liveStream") => br#"{"resourceUris":"/live.m3u8"}"#.to_vec(),
         "/live.m3u8" => format!(
             "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:{}\n#EXTINF:2,\npart.ts\n",

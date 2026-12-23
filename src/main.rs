@@ -187,28 +187,13 @@ extern "C" fn request(s: *const c_char) {
             state.jobs.insert(token, cancel.clone());
             thread::spawn(move || {
                 trace!("scan job={token}");
-                if let (Some(days), Some(ids)) = (m["days"].as_array(), m["ids"].as_array()) {
-                    for day in days {
-                        let (Some(a), Some(b)) = (day[0].as_i64(), day[1].as_i64()) else {
-                            continue;
-                        };
-                        for id in ids.iter().filter_map(Value::as_str) {
-                            if cancel.load(Ordering::Relaxed) {
-                                return;
-                            }
-                            if let Ok(mut r) = q.background_archive(id, a, b, &cancel)
-                                && let Ok(Some(frame)) = r.next()
-                            {
-                                emit(
-                                    json!({"type":"found","token":token,"day":a,"stamp":frame.stamp,"id":id}),
-                                );
-                                break;
-                            }
-                        }
-                    }
-                }
+                let result = q.scan_calendar(&m, &cancel, |mut day| {
+                    day["type"] = json!("found");
+                    day["token"] = json!(token);
+                    emit(day);
+                });
                 STATE.lock().unwrap().jobs.remove(&token);
-                emit(json!({"type":"scanned","token":token}));
+                emit(json!({"type":"scanned","token":token,"incomplete":result.is_err()}));
             });
         }
         _ => {}

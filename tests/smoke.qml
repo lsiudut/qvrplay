@@ -209,10 +209,32 @@
                 check(solo === -1 && app.visibility === Window.FullScreen, "Escape keeps grid full screen");
                 interval = 1700;
                 dates.open();
-                scan();
             }
             if (stage === 15) {
-                check(found.length > 0, "Recording scan");
+                check(found.length > 0 && !scanning, "Automatic recording scan");
+                let today = calendarCells.itemAt(dates.firstColumn + new Date(dates.today).getDate() - 1);
+                check(today.recorded && today.events, "Recorded day with event");
+                check(dates.monthStart(new Date(2024, 0, 1).getTime(), -1) === new Date(2023, 11, 1).getTime(), "Year rollover");
+                dates.browse(dates.monthStart(dates.month, -1));
+                interval = 900;
+            }
+            if (stage === 16) {
+                check(!scanning && scanDone === new Date(dates.following - 1).getDate(), "Complete previous month");
+                let cells = Array.from({length: 42}, (_, i) => calendarCells.itemAt(i));
+                check(cells.some(c => c.events) && cells.some(c => c.recorded && !c.events), "Calendar colors");
+                calendarBody.grabToImage(r => {
+                    check(r.saveToFile(dir + "/calendar.png"), "Calendar screenshot");
+                    order = [1];
+                    active = 1;
+                    check(!found.length, "Invalidate other cameras' days");
+                });
+            }
+            if (stage === 17) {
+                let chosen = calendarCells.itemAt(dates.firstColumn + 5);
+                check(chosen.recorded && !chosen.events, "Only events in grid");
+                let dateToPlay = chosen.a;
+                chosen.clicked();
+                check(!dates.visible && !scanning && app.start === dateToPlay && day === dateToPlay, "Seek selected day");
                 Qt.quit();
             }
             stage++;

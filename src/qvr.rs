@@ -13,6 +13,7 @@ use std::{
 };
 
 mod alerts;
+mod calendar;
 mod pool;
 use pool::{Pool, Priority, Requests};
 use std::sync::atomic::AtomicBool;
@@ -651,7 +652,9 @@ fn check_status(op: &str, raw: &str) -> Result<()> {
         0xB1000002 => "Insufficient permissions",
         _ => "Recorder rejected request",
     };
-    bail!("{op} · {reason} (0x{code:08X})")
+    // Keep the numeric code for callers that distinguish an empty interval
+    // from a transport or permission failure.
+    Err(anyhow::anyhow!(code).context(format!("{op} · {reason} (0x{code:08X})")))
 }
 fn stream_status(op: &str, reader: &mut impl BufRead) -> Result<()> {
     for _ in 0..2 {

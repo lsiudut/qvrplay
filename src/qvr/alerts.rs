@@ -37,11 +37,22 @@ impl Qvr {
         let begin = m["begin"].as_i64().context("Missing day")?;
         let end = m["end"].as_i64().context("Missing end")?;
         let offset = m["offset"].as_i64().unwrap_or_default();
-        let data = self.pool.requests(Priority::Background, None).object(
+        self.log_page(&self.channels, begin, end, offset, None)
+    }
+
+    fn log_page(
+        &self,
+        ids: &[String],
+        begin: i64,
+        end: i64,
+        offset: i64,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Value> {
+        let data = self.pool.requests(Priority::Background, cancel).object(
             "Surveillance logs",
             self.get("logs/logs")?.query(&[
                 ("log_type", "3"),
-                ("global_channel_id", &self.channels.join(",")),
+                ("global_channel_id", &ids.join(",")),
                 ("sort_field", "time"),
                 ("dir", "DESC"),
                 ("start_time", &begin.to_string()),
@@ -50,7 +61,29 @@ impl Qvr {
                 ("max_results", "50"),
             ]),
         )?;
-        page(&data, &self.channels, offset, begin, end)
+        page(&data, ids, offset, begin, end)
+    }
+
+    // The camera filter is applied by the NAS and checked again by page().
+    // A single matching event is enough to outline the day.
+    pub(super) fn day_has_events(
+        &self,
+        ids: &[String],
+        begin: i64,
+        end: i64,
+        cancel: &AtomicBool,
+    ) -> Result<bool> {
+        let mut offset = 0;
+        loop {
+            let page = self.log_page(ids, begin, end - 1, offset, Some(cancel))?;
+            if !page["entries"].as_array().unwrap().is_empty() {
+                return Ok(true);
+            }
+            if page["more"] != true {
+                return Ok(false);
+            }
+            offset = page["next"].as_i64().unwrap();
+        }
     }
 
     // Viewer-only users may have playback rights without access to the log.

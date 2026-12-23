@@ -63,7 +63,13 @@ ApplicationWindow {
     }).sort((a, b) => {
         return b.start - a.start;
     })
-    property var found: []
+    readonly property var gridIds: order.map(i => cameras[i].id).sort()
+    readonly property string gridKey: gridIds.join(",")
+    property var checkedDays: []
+    readonly property var found: checkedDays.filter(e => !!e.id)
+    property int scanDone: 0
+    property int scanTotal: 0
+    property bool scanIncomplete: false
     property int scanToken: 0
     property bool scanning: false
     property string drawer: ""
@@ -96,7 +102,7 @@ ApplicationWindow {
     }
 
     function getAlerts(more, refresh = false) {
-        if (!connected || historyToken || host.text === "demo.invalid")
+        if (!connected || historyToken)
             return ;
 
         historyToken = ++serial;
@@ -501,6 +507,7 @@ ApplicationWindow {
     }
 
     function stopScan() {
+        scanDelay.stop();
         if (scanning)
             send({
             "op": "stop",
@@ -511,23 +518,34 @@ ApplicationWindow {
         scanToken = 0;
     }
 
-    function scan() {
+    function scan(refresh = false) {
         stopScan();
+        if (!dates.visible || !gridIds.length)
+            return;
+        let days = [];
+        let known = dates.summarize(false);
+        let end = Date.now();
+        for (let a = Math.min(dates.today, midnight(dates.following, -1)); a >= dates.month; a = midnight(a, -1)) {
+            if (!refresh && checkedDays.some(e => e.day === a && end - e.checked < (a === dates.today ? 60000 : 600000)))
+                continue;
+            let info = known[a];
+            days.push({begin: a, end: Math.min(midnight(a, 1), end),
+                       recording: info.recording, event: info.event});
+        }
+        if (!days.length)
+            return;
+        scanDone = 0;
+        scanTotal = days.length;
+        scanIncomplete = false;
         scanning = true;
         scanToken = ++serial;
-        let days = [];
-        for (let i = 0; i < 7; i++) {
-            let a = midnight(now, -dates.offset - i);
-            days.push([a, Math.min(midnight(a, 1), Date.now())]);
-        }
-        send({
-            "op": "scan",
-            "token": scanToken,
-            "days": days,
-            "ids": order.map((i) => {
-                return cameras[i].id;
-            })
-        });
+        send({op: "scan", token: scanToken, days: days, ids: gridIds, logs: !historyError});
+    }
+
+    Timer {
+        id: scanDelay
+        interval: 320
+        onTriggered: scan()
     }
 
     onEntriesChanged: {
@@ -547,7 +565,12 @@ ApplicationWindow {
     color: "#0c1016"
     font.family: "Inter"
     font.pixelSize: 14
-    onOrderChanged: stopScan()
+    onGridKeyChanged: {
+        stopScan();
+        checkedDays = [];
+        if (dates.visible)
+            dates.browse(dates.month);
+    }
     onDrawerChanged: {
         if (drawer !== "Alerts" && !hoverRequest)
             cancelPreview();
@@ -664,15 +687,17 @@ ApplicationWindow {
                 break;
             case "found":
                 if (e.token === scanToken) {
-                    found = found.filter((v) => {
-                        return v.day !== e.day || v.id !== e.id;
-                    }).concat([e]);
+                    e.checked = Date.now();
+                    checkedDays = checkedDays.filter(v => v.day !== e.day).slice(-365).concat([e]);
+                    scanDone++;
                     bar.requestPaint();
                 }
                 break;
             case "scanned":
-                if (e.token === scanToken)
+                if (e.token === scanToken) {
                     scanning = false;
+                    scanIncomplete = e.incomplete;
+                }
 
                 break;
             case "progress":
@@ -1100,7 +1125,7 @@ ApplicationWindow {
                         indexEntries = [];
                         resetAlerts();
                         onlyGrid = false;
-                        found = [];
+                        checkedDays = [];
                         seek(0);
                         password.forceActiveFocus();
                     }
@@ -2258,83 +2283,190 @@ ApplicationWindow {
         Popup {
             id: dates
 
-            property int offset: 0
+            property double month: monthStart(day)
+            readonly property double today: midnight(now, 0)
+            readonly property int firstColumn: (new Date(month).getDay() + 6) % 7
+            readonly property double following: monthStart(month, 1)
+            readonly property var summary: visible ? summarize() : ({})
+
+            function monthStart(stamp, offset = 0) {
+                let d = new Date(stamp);
+                return new Date(d.getFullYear(), d.getMonth() + offset, 1).getTime();
+            }
+
+            // Join local recording intervals, alert history and QPlay results
+            // once per update, rather than filtering all entries in every cell.
+            function summarize(withCache = true) {
+                let result = {};
+                let ids = new Set(gridIds);
+                for (let a = month; a < following && a <= today; a = midnight(a, 1))
+                    result[a] = {recording: null, event: false};
+                for (let e of withCache ? found : []) {
+                    if (result[e.day]) {
+                        result[e.day].recording = {id: e.id, stamp: e.stamp};
+                        result[e.day].event = e.event;
+                    }
+                }
+                for (let e of entries) {
+                    if (!ids.has(e.id) || e.start >= following || e.end <= month)
+                        continue;
+                    if (e.event) {
+                        let stamp = midnight(e.start, 0);
+                        if (result[stamp])
+                            result[stamp].event = true;
+                        continue;
+                    }
+                    for (let a = Math.max(month, midnight(e.start, 0)); result[a] && a < e.end; a = midnight(a, 1)) {
+                        let stamp = Math.max(a, e.start);
+                        if (!result[a].recording || stamp < result[a].recording.stamp)
+                            result[a].recording = {id: e.id, stamp: stamp};
+                    }
+                }
+                return result;
+            }
+
+            function browse(target) {
+                stopScan();
+                month = target;
+                scanIncomplete = false;
+                if (gridIds.length)
+                    scanDelay.restart();
+            }
+
+            function choose(a) {
+                let hit = summary[a].recording;
+                dates.close();
+                day = a;
+                seek(hit ? hit.stamp : a);
+            }
 
             x: rail.width + 16
-            y: app.height - footer.height - height - 4
-            width: 304
-            height: 394
-            padding: 14
+            y: Math.max(6, app.height - footer.height - height - 4)
+            width: 346
+            height: 378
+            padding: 16
+            focus: true
+            onOpened: browse(monthStart(day))
+            onAboutToHide: stopScan()
 
-            ColumnLayout {
+            Column {
+                id: calendarBody
                 anchors.fill: parent
+                spacing: 8
 
                 RowLayout {
+                    width: parent.width
                     Action {
                         text: "‹"
-                        onClicked: {
-                            stopScan();
-                            dates.offset += 7;
-                        }
+                        Accessible.name: "Previous month"
+                        onClicked: dates.browse(dates.monthStart(dates.month, -1))
                     }
-
-                    Caption {
-                        text: "Recording days"
+                    Txt {
+                        text: Qt.formatDateTime(new Date(dates.month), "MMMM yyyy")
+                        font.pixelSize: 16
+                        font.weight: Font.DemiBold
                         horizontalAlignment: Text.AlignHCenter
                         Layout.fillWidth: true
                     }
-
                     Action {
                         text: "›"
-                        enabled: dates.offset > 0
-                        onClicked: {
-                            stopScan();
-                            dates.offset -= 7;
-                        }
+                        Accessible.name: "Next month"
+                        enabled: dates.following <= dates.today
+                        onClicked: dates.browse(dates.following)
                     }
-
                 }
 
-                Repeater {
-                    model: 7
+                Row {
+                    width: parent.width
+                    Repeater {
+                        model: ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+                        delegate: Caption {
+                            required property string modelData
+                            width: parent.width / 7
+                            horizontalAlignment: Text.AlignHCenter
+                            text: modelData
+                        }
+                    }
+                }
 
-                    delegate: Action {
-                        required property int index
-                        property double a: midnight(now, -dates.offset - index)
-                        property var hit: found.find((e) => {
-                            return e.day === a && order.some((i) => {
-                                return cameras[i].id === e.id;
-                            });
-                        }) || entries.find((e) => {
-                            return !e.event && e.start < midnight(a, 1) && e.end > a && order.some((i) => {
-                                return cameras[i].id === e.id;
-                            });
-                        })
+                Grid {
+                    columns: 7
+                    width: parent.width
+                    Repeater {
+                        id: calendarCells
+                        model: 42
+                        delegate: Button {
+                            id: cell
+                            required property int index
+                            readonly property double a: midnight(dates.month, index - dates.firstColumn)
+                            readonly property var info: dates.summary[a]
+                            readonly property bool recorded: !!info?.recording
+                            readonly property bool events: recorded && info.event
+                            width: parent.width / 7
+                            height: 35
+                            opacity: a < dates.month || a >= dates.following ? 0 : enabled ? 1 : 0.3
+                            enabled: !!info && gridIds.length > 0
+                            hoverEnabled: true
+                            Accessible.name: date(a) + (events ? ", recording and events" : recorded ? ", recording" : "")
+                            onClicked: dates.choose(a)
+                            background: Item {
+                                Rectangle {
+                                    anchors.centerIn: parent
+                                    width: 36
+                                    height: 31
+                                    radius: 9
+                                    color: cell.hovered ? "#37495e" : cell.recorded ? "#19433f" : "transparent"
+                                    border.width: cell.events || cell.a === day || cell.visualFocus ? 2 : 0
+                                    border.color: cell.events ? alarm : ink
+                                }
+                            }
+                            contentItem: Txt {
+                                text: new Date(cell.a).getDate()
+                                font.weight: cell.recorded ? Font.DemiBold : Font.Normal
+                                horizontalAlignment: Text.AlignHCenter
+                                color: cell.recorded ? accent : muted
+                                Rectangle {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    anchors.bottom: parent.bottom
+                                    anchors.bottomMargin: -1
+                                    width: 12
+                                    height: 2
+                                    radius: 1
+                                    visible: cell.a === day
+                                    color: ink
+                                }
+                            }
+                        }
+                    }
+                }
 
+                RowLayout {
+                    width: parent.width
+                    Caption { text: "●  Recording"; color: accent }
+                    Caption { text: "◯  Events"; color: alarm; Layout.fillWidth: true }
+                    Action {
+                        text: "Today"
+                        implicitHeight: 26
+                        onClicked: dates.browse(dates.monthStart(dates.today))
+                    }
+                }
+
+                RowLayout {
+                    width: parent.width
+                    Caption {
                         Layout.fillWidth: true
-                        text: (hit ? "●   " : "") + date(a)
-                        primary: day === a
-                        onClicked: {
-                            day = a;
-                            dates.close();
-                            let first = hit ? (hit.stamp || hit.start) : a;
-                            seek(first >= a && first < nextDay ? first : a);
-                        }
+                        elide: Text.ElideRight
+                        text: !gridIds.length ? "Add a camera to the grid" :
+                              scanning ? "Checking days…  " + scanDone + " / " + scanTotal :
+                              scanIncomplete || historyError ? "Some data unavailable" : "Cameras in grid  ·  " + gridIds.length
                     }
-
+                    Action {
+                        implicitHeight: 27
+                        text: scanning ? "Stop" : "Refresh"
+                        enabled: gridIds.length > 0
+                        onClicked: scanning ? stopScan() : scan(true)
+                    }
                 }
-
-                Action {
-                    Layout.fillWidth: true
-                    text: scanning ? "Stop checking" : "Check these days"
-                    enabled: order.length > 0
-                    onClicked: scanning ? stopScan() : scan()
-                }
-
-                Caption {
-                    text: "●  Confirmed footage in this view"
-                }
-
             }
 
             background: Rectangle {
@@ -2342,7 +2474,6 @@ ApplicationWindow {
                 radius: 12
                 border.color: line
             }
-
         }
 
         TextEdit {
