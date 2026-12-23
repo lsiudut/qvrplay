@@ -8,7 +8,7 @@ printf '[General]\nmaximized=true\nnormal=@Rect(20 30 1200 730)\n' > "$dir/windo
 cargo build --features smoke
 # Keep the player independent of tools on PATH. Only the test uses ffprobe.
 timeout 45 env PATH="$dir" target/debug/qvrplay --demo
-for image in live replay alerts downloads calendar settings login-pl settings-pl overview; do
+for image in live replay alerts downloads calendar settings login-pl settings-pl overview appearance appearance-dark; do
     test -s "$dir/$image.png"
 done
 test "$(ffprobe -v error -show_entries stream=codec_name,duration -of csv=p=0 "$dir/clip.mp4")" = h264,5.000000
@@ -23,3 +23,6 @@ grep -qx 'maximized=true' "$dir/window.ini"
 grep -Eq '^normal=@Rect\(-?[0-9]+ -?[0-9]+ 1160 700\)$' "$dir/window.ini"
 grep -q '"parallel": 2' "$dir/settings.json"
 grep -q '"hardware": true' "$dir/settings.json"
+grep -q '"keep_streams": true' "$dir/settings.json"
+grep -q '"theme": "light"' "$dir/settings.json"
+grep -q '"accent": "violet"' "$dir/settings.json"

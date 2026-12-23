@@ -8,13 +8,37 @@ import QvrPlay 1.0
 ApplicationWindow {
     id: app
 
-    readonly property color ink: "#edf2fa"
-    readonly property color muted: "#96a6ba"
-    readonly property color panel: "#141b25"
-    readonly property color accent: "#56e0c3"
-    readonly property color line: "#293443"
-    readonly property color danger: "#ff9390"
-    readonly property color alarm: "#ffa95a"
+    property bool keepStreams: false
+    property string themeName: "dark"
+    property string accentName: "green"
+    property var previewSettings: null
+    readonly property bool light: (previewSettings?.themeChoice || themeName) === "light"
+    // The pastel fill is paired with a darker shade for text on light surfaces.
+    readonly property var accents: ({
+        green:  {name: "Green",  fill: "#56e0c3", text: "#006f60"},
+        blue:   {name: "Blue",   fill: "#88c4ff", text: "#165faf"},
+        violet: {name: "Violet", fill: "#b7a3ff", text: "#6046b5"},
+        pink:   {name: "Pink",   fill: "#ffa9d7", text: "#a53474"},
+        red:    {name: "Red",    fill: "#ff9399", text: "#af253d"},
+        lemon:  {name: "Lemon",  fill: "#f4e589", text: "#786000"}
+    })
+    readonly property var scheme: accents[previewSettings?.accentChoice || accentName] || accents.green
+    readonly property color accent: scheme.fill
+    readonly property color accentInk: light ? scheme.text : accent
+    readonly property color accentContrast: "#101e29"
+    readonly property color ink: light ? "#17283c" : "#edf2fa"
+    readonly property color muted: light ? "#53677c" : "#96a6ba"
+    readonly property color panel: light ? "#ffffff" : "#141b25"
+    readonly property color surface: light ? "#f0f4f9" : "#1b2532"
+    readonly property color field: light ? "#f5f8fc" : "#101620"
+    readonly property color line: light ? "#d4dfeb" : "#293443"
+    readonly property color buttonFill: light ? "#e9eff6" : "#222d3c"
+    readonly property color hoveredFill: light ? "#dfe8f3" : "#314054"
+    readonly property color selectedFill: Qt.tint(panel, Qt.alpha(accent, light ? 0.3 : 0.16))
+    readonly property color danger: light ? "#b22536" : "#ff9390"
+    readonly property color alarm: light ? "#a44a06" : "#ffa95a"
+    readonly property color recording: light ? Qt.tint(accent, Qt.alpha(accentInk, 0.36)) : accent
+    readonly property color otherRecording: Qt.tint(panel, Qt.alpha(recording, 0.62))
     property bool connected: false
     property bool busy: false
     property string failure: ""
@@ -28,7 +52,8 @@ ApplicationWindow {
 
     function saveSettings() {
         send({op: "settings", host: host.text.trim(), hardware: hardwareAcceleration,
-              parallel: parallelRequests, language: language, snapshot_dir: snapshotDir});
+              parallel: parallelRequests, language: language, snapshot_dir: snapshotDir,
+              theme: themeName, accent: accentName, keep_streams: keepStreams});
     }
 
     function snapshot(i) {
@@ -834,7 +859,7 @@ ApplicationWindow {
     minimumWidth: 900
     minimumHeight: 560
     title: "QVR Play"
-    color: "#0c1016"
+    color: light ? "#e1e9f2" : "#0c1016"
     font.family: "Inter"
     font.pixelSize: 14
     onGridKeyChanged: {
@@ -907,6 +932,9 @@ ApplicationWindow {
                 translations = e.translations;
                 language = e.general.language;
                 hardwareAcceleration = e.general.hardware;
+                keepStreams = e.general.keep_streams;
+                themeName = e.general.theme;
+                accentName = e.general.accent;
                 parallelRequests = e.general.parallel;
                 softwareOnly = e.softwareOnly;
                 break;
@@ -1216,7 +1244,7 @@ ApplicationWindow {
                         }
 
                         background: Rectangle {
-                            color: "#192330"
+                            color: surface
                             radius: 9
                             border.color: line
                         }
@@ -1238,7 +1266,7 @@ ApplicationWindow {
                                 required property var modelData
                                 width: ListView.view.width - 6
                                 height: 52
-                                color: pick.containsMouse ? "#28394b" : ListView.isCurrentItem ? "#193738" : "transparent"
+                                color: pick.containsMouse ? hoveredFill : ListView.isCurrentItem ? selectedFill : "transparent"
                                 radius: 6
 
                                 Txt {
@@ -1319,7 +1347,7 @@ ApplicationWindow {
                         Txt {
                             anchors.centerIn: parent
                             text: allow.checked ? "✓" : ""
-                            color: panel
+                            color: accentContrast
                             font.bold: true
                         }
 
@@ -1506,7 +1534,7 @@ ApplicationWindow {
                         width: ListView.view.width
                         height: 57
                         radius: 8
-                        color: active === index ? "#193738" : hover.containsMouse ? "#202c3b" : "transparent"
+                        color: active === index ? selectedFill : hover.containsMouse ? buttonFill : "transparent"
 
                         Rectangle {
                             x: 9
@@ -1650,7 +1678,7 @@ ApplicationWindow {
                             width: 38
                             height: 24
                             radius: 4
-                            color: index === 0 ? "#1a4744" : panel
+                            color: index === 0 ? selectedFill : panel
                             border.color: index === 0 ? accent : line
                         }
 
@@ -1681,7 +1709,9 @@ ApplicationWindow {
                     required property int index
                     required property var modelData
                     property int slot: solo >= 0 ? 0 : order.indexOf(index)
-                    property bool watching: connected && order.includes(index) && (solo < 0 || solo === index)
+                    readonly property bool backgroundFeed: solo >= 0 && solo !== index
+                    property bool watching: connected && order.includes(index) && (!backgroundFeed || app.keepStreams)
+                    property bool requestedSub: false
                     property int token: 0
                     property int stepToken: 0
                     readonly property CameraHealth health: CameraHealth {
@@ -1724,7 +1754,7 @@ ApplicationWindow {
                         zoom = next;
                         centerOn(cx, cy);
                     }
-                    property bool sub: modelData.streams !== 1 && width * zoom * Screen.devicePixelRatio < 850 && height * zoom * Screen.devicePixelRatio < 600
+                    property bool sub: backgroundFeed ? requestedSub : modelData.streams !== 1 && width * zoom * Screen.devicePixelRatio < 850 && height * zoom * Screen.devicePixelRatio < 600
                     property bool alert: !start && (now - (lastAlarm[modelData.id] || 0) < 6000 || indexEntries.some((e) => {
                         return e.id === modelData.id && e.event && e.start <= now && now - e.start < 6000;
                     }))
@@ -1839,6 +1869,7 @@ ApplicationWindow {
                             backend.attach(token, video.videoSink);
                             status = "Connecting…";
                         }
+                        requestedSub = sub;
                         liveSession = !app.start;
                         if (!liveSession)
                             recovering = false;
@@ -1860,7 +1891,7 @@ ApplicationWindow {
                     y: Math.floor(slot / wall.cols) * wall.ch + 3
                     width: wall.cw - 6
                     height: wall.ch - 6
-                    visible: watching
+                    visible: watching && !backgroundFeed
                     color: "#05080b"
                     radius: 8
                     onWatchingChanged: {
@@ -1873,8 +1904,18 @@ ApplicationWindow {
                     }
                     onSubChanged: {
                         if (watching && !start)
-                            restart.restart();
-
+                            resizeDelay.restart();
+                    }
+                    // Window state changes can resize the wall several times.
+                    // Keep the existing substream until the layout settles.
+                    Timer {
+                        id: resizeDelay
+                        interval: 180
+                        onTriggered: {
+                            if (tile.watching && !app.start && !tile.backgroundFeed &&
+                                !restart.running && tile.requestedSub !== tile.sub)
+                                tile.refresh(true);
+                        }
                     }
                     Component.onDestruction: stop()
 
@@ -1929,6 +1970,7 @@ ApplicationWindow {
 
                     Caption {
                         anchors.centerIn: parent
+                        color: "#dce6f3"
                         text: app.message(tile.status)
                         visible: !!text
                         width: parent.width - 32
@@ -1968,7 +2010,7 @@ ApplicationWindow {
                         width: Math.max(0, Math.min(titleRow.implicitWidth + 20, captureButton.x - 18))
                         height: 28
                         radius: 6
-                        color: "#c7101721"
+                        color: light ? "#eaffffff" : "#c7101721"
                         clip: true
 
                         Row {
@@ -1994,7 +2036,7 @@ ApplicationWindow {
                             Caption {
                                 height: 28
                                 text: tile.mode.split("  ·  ").map(part => app.t(part)).join("  ·  ")
-                                color: accent
+                                color: accentInk
                             }
 
                         }
@@ -2066,7 +2108,7 @@ ApplicationWindow {
                                     height: parent.height * tile.fractionY
                                     x: parent.width * tile.centerX - width / 2
                                     y: parent.height * tile.centerY - height / 2
-                                    color: "#1856e0c3"
+                                    color: Qt.alpha(accent, 0.1)
                                     border.color: accent
                                     border.width: 2
                                     Rectangle {
@@ -2161,7 +2203,7 @@ ApplicationWindow {
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottomMargin: 20
             radius: 9
-            color: "#cc101721"
+            color: light ? "#efffffff" : "#cc101721"
             width: fullReview.width + (app.start ? 252 : 16)
             height: 50
             ReviewControls {
@@ -2309,7 +2351,7 @@ ApplicationWindow {
 
                         width: ListView.view.width - 6
                         height: 96
-                        color: cardMouse.containsMouse ? "#273344" : "#1b2532"
+                        color: cardMouse.containsMouse ? hoveredFill : surface
                         radius: 8
 
                         Rectangle {
@@ -2319,7 +2361,7 @@ ApplicationWindow {
                             y: 12
                             width: Math.min(116, parent.width * 0.35)
                             height: 72
-                            color: "#0b1119"
+                            color: field
                             radius: 5
                             clip: true
 
@@ -2346,7 +2388,7 @@ ApplicationWindow {
 
                             Caption {
                                 text: time(modelData.start)
-                                color: modelData.level === 2 ? "#ff8b89" : alarm
+                                color: modelData.level === 2 ? danger : alarm
                                 font.family: "monospace"
                             }
 
@@ -2445,11 +2487,11 @@ ApplicationWindow {
                         "error": ""
                     }
                     readonly property string displayedStatus: statusLine.text
-                    readonly property color tint: job.status === "Failed" ? alarm : job.status === "Cancelled" ? muted : accent
+                    readonly property color tint: job.status === "Failed" ? alarm : job.status === "Cancelled" ? muted : accentInk
 
                     width: ListView.view.width - 6
                     height: details.implicitHeight + 24
-                    color: "#1b2532"
+                    color: surface
                     radius: 9
 
                     ColumnLayout {
@@ -2484,7 +2526,7 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             height: 4
                             radius: 2
-                            color: "#354558"
+                            color: line
 
                             Rectangle {
                                 color: tint
@@ -2625,7 +2667,7 @@ ApplicationWindow {
                 onPaint: {
                     let c = getContext("2d");
                     c.reset();
-                    c.fillStyle = "#202b39";
+                    c.fillStyle = app.light ? "#e2eaf3" : "#202b39";
                     c.fillRect(0, 30, width, 40);
                     let step = [1000, 5000, 10000, 30000, 60000, 300000, 600000, 1.8e+06, 3.6e+06, 7.2e+06, 1.44e+07].find((n) => {
                         return n * width / span >= 68;
@@ -2633,17 +2675,17 @@ ApplicationWindow {
                     c.font = "12px monospace";
                     for (let t = day + Math.floor((viewStart - day) / step) * step; t < viewStart + span; t += step / 4) {
                         let x = Math.round(xAt(t)), major = (t - day) % step === 0;
-                        c.fillStyle = major ? "#415064" : "#2d3948";
+                        c.fillStyle = major ? app.muted : app.line;
                         c.fillRect(x, major ? 23 : 30, 1, major ? 47 : 10);
                         if (major) {
-                            c.fillStyle = "#a5b6cb";
+                            c.fillStyle = app.muted;
                             c.fillText(time(t).slice(0, step < 60000 ? 8 : 5), x + 3, 17);
                         }
                     }
                     if (currentCoverage?.id && !currentCoverage.ranges) {
                         let row = order.findIndex(i => cameras[i].id === currentCoverage.id);
                         if (row >= 0) {
-                            c.fillStyle = accent;
+                            c.fillStyle = recording;
                             c.fillRect(xAt(currentCoverage.stamp), 32 + row * 36 / order.length, 3, 36 / order.length);
                         }
                     }
@@ -2655,23 +2697,25 @@ ApplicationWindow {
                             if (slot < 0 || !!e.event !== event || e.end < viewStart || e.start > viewStart + span)
                                 continue;
 
-                            c.fillStyle = event ? alarm : order[slot] === active ? accent : "#348f86";
+                            c.fillStyle = event ? alarm : order[slot] === active ? recording : otherRecording;
                             c.fillRect(xAt(e.start), 32 + slot * 36 / order.length, Math.max(3, xAt(e.end) - xAt(e.start)), Math.max(1, 36 / order.length - 1));
                         }
                     }
                     if (markOut > markIn) {
-                        c.fillStyle = "#608dbbfc";
+                        c.fillStyle = app.light ? "#505482cf" : "#608dbbfc";
                         c.fillRect(xAt(markIn), 24, xAt(markOut) - xAt(markIn), 50);
-                        c.fillStyle = "#b1d6ff";
+                        c.fillStyle = app.light ? "#305796" : "#b1d6ff";
                         for (let t of [markIn, markOut]) c.fillRect(xAt(t), 24, 2, 50)
                     }
                     if (now < viewStart + span) {
-                        c.fillStyle = "rgba(6,13,22,.55)";
+                        c.fillStyle = app.light ? "rgba(176,193,211,.4)" : "rgba(6,13,22,.55)";
                         c.fillRect(Math.max(0, xAt(now)), 30, width, 40);
                     }
                 }
 
                 Connections {
+                    function onLightChanged() { bar.requestPaint() }
+                    function onAccentChanged() { bar.requestPaint() }
                     function onOrderChanged() {
                         bar.requestPaint();
                     }
@@ -2705,7 +2749,7 @@ ApplicationWindow {
                         width: Math.max(0, Math.min(bar.width, bar.xAt(now)) - x)
                         y: 32 + index * 36 / order.length
                         height: Math.max(1, 36 / order.length - 1)
-                        color: modelData === active ? accent : "#348f86"
+                        color: modelData === active ? recording : otherRecording
                         opacity: 0.55
                     }
                 }
@@ -2798,7 +2842,7 @@ ApplicationWindow {
 
                 Caption {
                     text: app.t("●  Recording")
-                    color: accent
+                    color: accentInk
                     visible: !!currentCoverage?.id || timelineRows.some((e) => {
                         return !e.event;
                     })
@@ -2848,7 +2892,7 @@ ApplicationWindow {
             y: footer.y - height - 8
             width: 226
             height: 158
-            color: "#101923"
+            color: panel
             border.color: accent
             radius: 9
 
@@ -2882,7 +2926,7 @@ ApplicationWindow {
 
                 Caption {
                     text: time(track.stamp)
-                    color: accent
+                    color: accentInk
                     font.family: "monospace"
                 }
 
@@ -3025,7 +3069,7 @@ ApplicationWindow {
                                     width: 36
                                     height: 31
                                     radius: 9
-                                    color: cell.hovered ? "#37495e" : cell.recorded ? "#19433f" : "transparent"
+                                    color: cell.hovered ? hoveredFill : cell.recorded ? selectedFill : "transparent"
                                     border.width: cell.events || cell.a === day || cell.visualFocus ? 2 : 0
                                     border.color: cell.events ? alarm : ink
                                 }
@@ -3034,7 +3078,7 @@ ApplicationWindow {
                                 text: new Date(cell.a).getDate()
                                 font.weight: cell.recorded ? Font.DemiBold : Font.Normal
                                 horizontalAlignment: Text.AlignHCenter
-                                color: cell.recorded ? accent : muted
+                                color: cell.recorded ? accentInk : muted
                                 Rectangle {
                                     anchors.horizontalCenter: parent.horizontalCenter
                                     anchors.bottom: parent.bottom
@@ -3052,7 +3096,7 @@ ApplicationWindow {
 
                 RowLayout {
                     width: parent.width
-                    Caption { text: app.t("●  Recording"); color: accent }
+                    Caption { text: app.t("●  Recording"); color: accentInk }
                     Caption { text: app.t("◯  Events"); color: alarm; Layout.fillWidth: true }
                     Action {
                         text: app.t("Today")
@@ -3117,7 +3161,7 @@ ApplicationWindow {
                 id: label
 
                 anchors.centerIn: parent
-                color: panel
+                color: accentContrast
                 text: dragging >= 0 ? cameras[dragging].name : ""
             }
 
@@ -3240,7 +3284,7 @@ ApplicationWindow {
                     c.reset();
                     c.translate(width / 2, height / 2);
                     if (play) {
-                        c.fillStyle = "#072b28";
+                        c.fillStyle = accentContrast;
                         c.beginPath();
                         c.moveTo(-5, -8);
                         c.lineTo(8, 0);
@@ -3258,19 +3302,69 @@ ApplicationWindow {
         FrameButton { direction: 1 }
     }
 
+    component SettingSwitch: Switch {
+        id: toggle
+        padding: 0
+        implicitWidth: 42
+        implicitHeight: 30
+        indicator: Rectangle {
+            width: 42
+            height: 24
+            anchors.verticalCenter: parent.verticalCenter
+            radius: 12
+            color: toggle.checked ? accent : muted
+            border.color: toggle.visualFocus ? ink : "transparent"
+            Rectangle {
+                width: 18
+                height: 18
+                radius: 9
+                x: toggle.checked ? 21 : 3
+                y: 3
+                color: toggle.checked ? accentContrast : panel
+                Behavior on x { NumberAnimation { duration: 100 } }
+            }
+        }
+    }
+
+    component SettingsTab: TabButton {
+        id: tab
+        contentItem: Txt {
+            text: tab.text
+            horizontalAlignment: Text.AlignHCenter
+            color: tab.checked ? accentInk : muted
+            font.weight: Font.DemiBold
+        }
+        background: Item {
+            Rectangle {
+                width: parent.width
+                height: 2
+                anchors.bottom: parent.bottom
+                color: tab.checked ? accent : "transparent"
+            }
+        }
+    }
+
     component SettingsPanel: Popup {
         id: settingsPopup
 
         property int limit: 4
         property bool hardware: true
+        property bool keep: false
+        property string themeChoice: "dark"
+        property string accentChoice: "green"
         property string selectedLanguage: "en"
         property string folder: ""
-        readonly property bool dirty: folder !== app.snapshotDir || selectedLanguage !== app.language || limit !== app.parallelRequests || hardware !== app.hardwareAcceleration
+        readonly property bool dirty: folder !== app.snapshotDir || selectedLanguage !== app.language ||
+            limit !== app.parallelRequests || hardware !== app.hardwareAcceleration ||
+            keep !== app.keepStreams || themeChoice !== app.themeName || accentChoice !== app.accentName
 
         function apply() {
             let restart = hardware !== app.hardwareAcceleration;
             app.parallelRequests = limit;
             app.hardwareAcceleration = hardware;
+            app.keepStreams = keep;
+            app.themeName = themeChoice;
+            app.accentName = accentChoice;
             app.language = selectedLanguage;
             app.snapshotDir = folder;
             app.saveSettings();
@@ -3280,9 +3374,9 @@ ApplicationWindow {
         }
 
         anchors.centerIn: parent
-        width: 376
-        height: 470
-        padding: 18
+        width: 388
+        height: 474
+        padding: 16
         modal: true
         focus: true
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
@@ -3291,12 +3385,18 @@ ApplicationWindow {
             selectedLanguage = app.language;
             limit = app.parallelRequests;
             hardware = app.hardwareAcceleration;
+            keep = app.keepStreams;
+            themeChoice = app.themeName;
+            accentChoice = app.accentName;
+            settingsTabs.currentIndex = 0;
+            app.previewSettings = settingsPopup;
         }
+        onClosed: app.previewSettings = null
         Overlay.modal: Rectangle { color: "#99060a10" }
         background: Rectangle {
             color: panel
             radius: 14
-            border.color: "#354052"
+            border.color: line
         }
 
         ColumnLayout {
@@ -3310,168 +3410,283 @@ ApplicationWindow {
             }
 
             TabBar {
+                id: settingsTabs
                 Layout.fillWidth: true
                 implicitHeight: 34
                 background: Rectangle {
                     color: "transparent"
                     Rectangle { width: parent.width; height: 1; anchors.bottom: parent.bottom; color: line }
                 }
-                TabButton {
-                    width: 74
-                    text: app.t("General")
-                    contentItem: Txt {
-                        text: app.t("General")
-                        horizontalAlignment: Text.AlignHCenter
-                        color: accent
+                SettingsTab { text: app.t("General") }
+                SettingsTab { text: app.t("Appearance") }
+            }
+
+            ColumnLayout {
+                visible: settingsTabs.currentIndex === 0
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                spacing: 4
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Txt {
+                        text: app.t("Language")
                         font.weight: Font.DemiBold
+                        Layout.fillWidth: true
                     }
-                    background: Item {
-                        Rectangle { width: parent.width; height: 2; anchors.bottom: parent.bottom; color: accent }
+                    Action {
+                        text: "English"
+                        primary: settingsPopup.selectedLanguage === "en"
+                        Accessible.checkable: true
+                        Accessible.checked: primary
+                        onClicked: settingsPopup.selectedLanguage = "en"
+                    }
+                    Action {
+                        text: "Polski"
+                        primary: settingsPopup.selectedLanguage === "pl"
+                        Accessible.checkable: true
+                        Accessible.checked: primary
+                        onClicked: settingsPopup.selectedLanguage = "pl"
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Txt {
+                        text: app.t("Hardware acceleration")
+                        font.weight: Font.DemiBold
+                        Layout.fillWidth: true
+                    }
+                    SettingSwitch {
+                        Accessible.name: app.t("Hardware acceleration")
+                        enabled: !app.softwareOnly
+                        checked: enabled && settingsPopup.hardware
+                        onToggled: settingsPopup.hardware = checked
+                    }
+                }
+
+                Caption {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: app.softwareOnly ? app.t("QVRPLAY_SOFTWARE forces CPU decoding for this session.") :
+                          app.t("Use %1 for video decoding when available. Changing this restarts the visible streams.").arg(Qt.platform.os === "windows" ? "D3D11VA" : "VA-API")
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Txt {
+                        text: app.t("Keep other feeds in fullscreen")
+                        font.weight: Font.DemiBold
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                    }
+                    SettingSwitch {
+                        Accessible.name: app.t("Keep other feeds in fullscreen")
+                        checked: settingsPopup.keep
+                        onToggled: settingsPopup.keep = checked
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Txt {
+                        text: app.t("Parallel requests")
+                        font.weight: Font.DemiBold
+                        Layout.fillWidth: true
+                    }
+                    Action {
+                        text: "−"
+                        implicitWidth: 32
+                        implicitHeight: 30
+                        leftPadding: 0
+                        rightPadding: 0
+                        Accessible.name: app.t("Decrease parallel requests")
+                        enabled: settingsPopup.limit > 1
+                        onClicked: settingsPopup.limit--
+                    }
+                    Txt {
+                        Layout.preferredWidth: 28
+                        horizontalAlignment: Text.AlignHCenter
+                        text: settingsPopup.limit
+                    }
+                    Action {
+                        text: "+"
+                        implicitWidth: 32
+                        implicitHeight: 30
+                        leftPadding: 0
+                        rightPadding: 0
+                        Accessible.name: app.t("Increase parallel requests")
+                        enabled: settingsPopup.limit < 16
+                        onClicked: settingsPopup.limit++
+                    }
+                }
+                Caption {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: app.t("Allow 1–16 simultaneous requests to the recorder. Default is 4. Try 2 if the recorder reports HTTP 503.")
+                }
+                FolderDialog {
+                    id: chooseFolder
+                    title: app.t("Choose snapshot folder")
+                    onAccepted: settingsPopup.folder = backend.localPath(selectedFolder)
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Txt { text: app.t("Snapshot folder"); font.weight: Font.DemiBold }
+                        Caption {
+                            Layout.fillWidth: true
+                            elide: Text.ElideMiddle
+                            text: settingsPopup.folder || app.t("Ask on first snapshot")
+                            ToolTip.visible: folderHover.hovered && truncated
+                            ToolTip.text: text.replace(/</g, "&lt;")
+                            HoverHandler { id: folderHover }
+                        }
+                    }
+                    Action {
+                        text: app.t("Choose…")
+                        onClicked: {
+                            if (settingsPopup.folder)
+                                chooseFolder.currentFolder = backend.folderUrl(settingsPopup.folder);
+                            chooseFolder.open();
+                        }
+                    }
+                    Action {
+                        text: "×"
+                        visible: !!settingsPopup.folder
+                        Accessible.name: app.t("Clear snapshot folder")
+                        onClicked: settingsPopup.folder = ""
                     }
                 }
             }
 
-            RowLayout {
+            ColumnLayout {
+                visible: settingsTabs.currentIndex === 1
                 Layout.fillWidth: true
+                Layout.fillHeight: true
+                spacing: 12
                 Txt {
-                    text: app.t("Language")
+                    text: app.t("Theme")
                     font.weight: Font.DemiBold
+                    Layout.topMargin: 8
+                }
+                RowLayout {
                     Layout.fillWidth: true
-                }
-                Action {
-                    text: "English"
-                    primary: settingsPopup.selectedLanguage === "en"
-                    Accessible.checkable: true
-                    Accessible.checked: primary
-                    onClicked: settingsPopup.selectedLanguage = "en"
-                }
-                Action {
-                    text: "Polski"
-                    primary: settingsPopup.selectedLanguage === "pl"
-                    Accessible.checkable: true
-                    Accessible.checked: primary
-                    onClicked: settingsPopup.selectedLanguage = "pl"
-                }
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                Txt {
-                    text: app.t("Hardware acceleration")
-                    font.weight: Font.DemiBold
-                    Layout.fillWidth: true
-                }
-                Switch {
-                    id: acceleration
-                    Accessible.name: app.t("Hardware acceleration")
-                    enabled: !app.softwareOnly
-                    checked: enabled && settingsPopup.hardware
-                    onToggled: settingsPopup.hardware = checked
-                    padding: 0
-                    implicitWidth: 42
-                    implicitHeight: 30
-                    indicator: Rectangle {
-                        width: 42
-                        height: 24
-                        anchors.verticalCenter: parent.verticalCenter
-                        radius: 12
-                        color: acceleration.checked ? accent : "#45536a"
-                        border.color: acceleration.visualFocus ? ink : "transparent"
-                        Rectangle {
-                            width: 18
-                            height: 18
-                            radius: 9
-                            x: acceleration.checked ? 21 : 3
-                            y: 3
-                            color: acceleration.checked ? "#0c2725" : ink
-                            Behavior on x { NumberAnimation { duration: 100 } }
+                    spacing: 12
+                    Repeater {
+                        model: ["dark", "light"]
+                        delegate: Button {
+                            id: themeCard
+                            required property string modelData
+                            readonly property bool night: modelData === "dark"
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            Layout.preferredHeight: 118
+                            text: app.t(night ? "Dark" : "Light")
+                            checked: settingsPopup.themeChoice === modelData
+                            Accessible.checkable: true
+                            Accessible.checked: checked
+                            onClicked: settingsPopup.themeChoice = modelData
+                            background: Rectangle {
+                                radius: 10
+                                color: themeCard.hovered ? hoveredFill : surface
+                                border.width: themeCard.checked ? 2 : 1
+                                border.color: themeCard.checked ? accentInk : line
+                            }
+                            contentItem: Column {
+                                spacing: 8
+                                topPadding: 8
+                                Rectangle {
+                                    width: parent.width - 16
+                                    height: 70
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    radius: 5
+                                    color: themeCard.night ? "#101620" : "#ffffff"
+                                    Rectangle { x: 7; y: 7; width: 18; height: 8; radius: 2; color: accent }
+                                    Repeater {
+                                        model: 3
+                                        Rectangle {
+                                            required property int index
+                                            x: 7; y: 23 + index * 11
+                                            width: 28; height: 5; radius: 2
+                                            color: themeCard.night ? "#435165" : "#c2cfdd"
+                                        }
+                                    }
+                                    Grid {
+                                        x: 42; y: 7; columns: 2; spacing: 3
+                                        Repeater {
+                                            model: 4
+                                            Rectangle {
+                                                required property int index
+                                                width: (themeCard.width - 80) / 2
+                                                height: 23; radius: 3
+                                                color: themeCard.night ? "#2b384b" : "#e2eaf3"
+                                                border.color: index === 0 ? accent : "transparent"
+                                                border.width: 2
+                                            }
+                                        }
+                                    }
+                                    Rectangle { x: 42; y: 60; width: parent.width - 50; height: 4; radius: 2; color: accent }
+                                }
+                                Txt {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    text: themeCard.text
+                                    color: themeCard.checked ? accentInk : ink
+                                    font.weight: Font.DemiBold
+                                }
+                            }
                         }
                     }
                 }
-            }
-
-            Caption {
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-                text: app.softwareOnly ? app.t("QVRPLAY_SOFTWARE forces CPU decoding for this session.") :
-                      app.t("Use %1 for video decoding when available. Changing this restarts the visible streams.").arg(Qt.platform.os === "windows" ? "D3D11VA" : "VA-API")
-            }
-
-            Rectangle { Layout.fillWidth: true; height: 1; color: line }
-
-            RowLayout {
-                Layout.fillWidth: true
-                Txt {
-                    text: app.t("Parallel requests")
-                    font.weight: Font.DemiBold
+                RowLayout {
                     Layout.fillWidth: true
+                    Layout.topMargin: 10
+                    Txt { text: app.t("Accent color"); font.weight: Font.DemiBold; Layout.fillWidth: true }
+                    Txt { text: app.t(app.scheme.name); color: accentInk }
                 }
-                Action {
-                    text: "−"
-                    implicitWidth: 32
-                    implicitHeight: 30
-                    leftPadding: 0
-                    rightPadding: 0
-                    Accessible.name: app.t("Decrease parallel requests")
-                    enabled: settingsPopup.limit > 1
-                    onClicked: settingsPopup.limit--
-                }
-                Txt {
-                    Layout.preferredWidth: 28
-                    horizontalAlignment: Text.AlignHCenter
-                    text: settingsPopup.limit
-                }
-                Action {
-                    text: "+"
-                    implicitWidth: 32
-                    implicitHeight: 30
-                    leftPadding: 0
-                    rightPadding: 0
-                    Accessible.name: app.t("Increase parallel requests")
-                    enabled: settingsPopup.limit < 16
-                    onClicked: settingsPopup.limit++
-                }
-            }
-            Caption {
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-                text: app.t("Allow 1–16 simultaneous requests to the recorder. Default is 4. Try 2 if the recorder reports HTTP 503.")
-            }
-            FolderDialog {
-                id: chooseFolder
-                title: app.t("Choose snapshot folder")
-                onAccepted: settingsPopup.folder = backend.localPath(selectedFolder)
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                ColumnLayout {
+                RowLayout {
                     Layout.fillWidth: true
-                    spacing: 2
-                    Txt { text: app.t("Snapshot folder"); font.weight: Font.DemiBold }
-                    Caption {
-                        Layout.fillWidth: true
-                        elide: Text.ElideMiddle
-                        text: settingsPopup.folder || app.t("Ask on first snapshot")
-                        ToolTip.visible: folderHover.hovered && truncated
-                        ToolTip.text: text.replace(/</g, "&lt;")
-                        HoverHandler { id: folderHover }
+                    Repeater {
+                        model: Object.keys(app.accents)
+                        delegate: Button {
+                            id: swatch
+                            required property string modelData
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            Layout.preferredHeight: 44
+                            padding: 4
+                            Accessible.name: app.t(app.accents[modelData].name)
+                            ToolTip.visible: hovered
+                            ToolTip.text: Accessible.name
+                            checked: settingsPopup.accentChoice === modelData
+                            Accessible.checkable: true
+                            Accessible.checked: checked
+                            onClicked: settingsPopup.accentChoice = modelData
+                            background: Rectangle {
+                                radius: 10
+                                color: swatch.hovered ? hoveredFill : "transparent"
+                                border.width: 2
+                                border.color: swatch.checked || swatch.visualFocus ? ink : "transparent"
+                            }
+                            contentItem: Rectangle {
+                                radius: 7
+                                color: app.accents[swatch.modelData].fill
+                                Txt {
+                                    anchors.centerIn: parent
+                                    text: swatch.checked ? "✓" : ""
+                                    font.pixelSize: 20
+                                    font.bold: true
+                                    color: accentContrast
+                                }
+                            }
+                        }
                     }
                 }
-                Action {
-                    text: app.t("Choose…")
-                    onClicked: {
-                        if (settingsPopup.folder)
-                            chooseFolder.currentFolder = backend.folderUrl(settingsPopup.folder);
-                        chooseFolder.open();
-                    }
-                }
-                Action {
-                    text: "×"
-                    visible: !!settingsPopup.folder
-                    Accessible.name: app.t("Clear snapshot folder")
-                    onClicked: settingsPopup.folder = ""
-                }
+                Item { Layout.fillHeight: true }
             }
+
             RowLayout {
                 Layout.fillWidth: true
                 Layout.topMargin: 4
@@ -3520,13 +3735,13 @@ ApplicationWindow {
             text: ctrl.text
             font.pixelSize: 13
             font.weight: Font.DemiBold
-            color: ctrl.primary ? "#072b28" : ink
+            color: ctrl.primary ? accentContrast : ink
             horizontalAlignment: Text.AlignHCenter
         }
 
         background: Rectangle {
             radius: 7
-            color: ctrl.primary ? (ctrl.hovered ? "#8af5d9" : accent) : ctrl.hovered ? "#314054" : ctrl.flatStyle ? "transparent" : "#222d3c"
+            color: ctrl.primary ? (ctrl.hovered ? Qt.tint(accent, "#40ffffff") : accent) : ctrl.hovered ? hoveredFill : ctrl.flatStyle ? "transparent" : buttonFill
             border.width: ctrl.activeFocus ? 1 : 0
             border.color: accent
         }
@@ -3539,12 +3754,13 @@ ApplicationWindow {
         padding: 11
         color: ink
         placeholderTextColor: muted
-        selectionColor: "#23796e"
+        selectedTextColor: "white"
+        selectionColor: scheme.text
         onAccepted: app.login()
 
         background: Rectangle {
             radius: 7
-            color: "#101620"
+            color: field
             border.color: parent.activeFocus ? accent : line
         }
 
@@ -3571,7 +3787,7 @@ ApplicationWindow {
                         width: 7
                         height: 7
                         radius: 1.5
-                        color: index === 3 ? "#278e80" : "#0b292a"
+                        color: index === 3 ? scheme.text : accentContrast
                     }
 
                 }

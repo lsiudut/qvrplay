@@ -76,7 +76,11 @@ public:
     if (sink)
       disconnect(sink, nullptr, this, nullptr);
     sink = qobject_cast<QVideoSink *>(s);
-    if (sink)
+    if (sink) {
+      // A hidden feed can keep advancing or be stepped while fullscreen.
+      // A paused feed will not emit another frame when the grid returns.
+      image = sink->videoFrame().toImage();
+      update();
       connect(sink, &QVideoSink::videoFrameChanged, this,
               [this](const QVideoFrame &f) {
                 if (isVisible()) {
@@ -84,6 +88,7 @@ public:
                   update();
                 }
               });
+    }
   }
   void paint(QPainter *p) override {
     if (image.isNull())

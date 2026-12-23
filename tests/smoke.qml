@@ -56,6 +56,8 @@
     Timer {
         property int stage: -3
         property int zoomToken: 0
+        property int peerToken: 0
+        property double peerStamp: 0
         property double beforeStep: 0
         property string dir: OUTPUT_DIR
 
@@ -129,7 +131,7 @@
             }
         }
 
-        function clickControl(panel, name) {
+        function findControl(panel, name) {
             name = app.t(name);
             function find(item) {
                 for (let child of item.children) {
@@ -146,7 +148,21 @@
                 check(false, "Missing control " + name);
                 return;
             }
+            return button;
+        }
+
+        function clickControl(panel, name) {
+            const button = findControl(panel, name);
             pointerEvents.mouseClick(button, button.width / 2, button.height / 2, Qt.LeftButton, Qt.NoModifier, 1);
+        }
+
+        function checkThemeCards() {
+            const dark = findControl(gridSettings, "Dark");
+            const light = findControl(gridSettings, "Light");
+            check(dark.visible && light.visible && dark.width > 140 &&
+                  Math.abs(dark.width - light.width) <= 1 &&
+                  Math.abs(dark.contentItem.width - light.contentItem.width) <= 1,
+                  "Equal theme preview sizes");
         }
 
         interval: 1700
@@ -292,7 +308,7 @@
                 check(pausedAt > 0, "Pause");
             }
             if (stage === 4) {
-                check(solo === 0 && !tiles.itemAt(1).watching && tiles.itemAt(0).mode.startsWith("Main"), "Full screen");
+                check(!keepStreams && solo === 0 && !tiles.itemAt(1).watching && tiles.itemAt(0).mode.startsWith("Main"), "Full screen");
                 // Give the compositor time to confirm each window state. On
                 // Wayland the requested state can change after the next frame.
                 interval = 400;
@@ -328,17 +344,28 @@
             }
             if (stage === 6) {
                 app.showMaximized();
+                gridSettings.open();
             }
             if (stage === 7) {
                 check(app.visibility === Window.Maximized, "Maximize grid");
+                clickControl(gridSettings, "Keep other feeds in fullscreen");
+                clickControl(gridSettings, "Apply");
+                check(keepStreams, "Keep other cameras connected");
+                peerToken = tiles.itemAt(2).token;
+                peerStamp = backend.frameTime(peerToken);
                 fullscreen(1);
             }
             if (stage === 8) {
                 check(solo === 1 && app.visibility === Window.FullScreen, "Expand from maximized grid");
+                const peer = tiles.itemAt(2);
+                check(peer.token === peerToken && peer.watching && !peer.visible && peer.mode.startsWith("Sub"),
+                      "Hidden camera stays on its substream");
                 pointerEvents.keyClick(Qt.Key_Escape, Qt.NoModifier, 1);
             }
             if (stage === 9) {
                 check(solo === -1 && app.visibility === Window.Maximized, "Escape restores maximized grid");
+                check(tiles.itemAt(2).token === peerToken && tiles.itemAt(2).visible &&
+                      backend.frameTime(peerToken) > peerStamp, "Hidden stream advances without reconnecting");
                 fullscreen(0);
             }
             if (stage === 10) {
@@ -389,15 +416,24 @@
             }
             if (stage === 18) {
                 check(gridSettings.opened && gridSettings.limit === 1, "Main window settings");
-                gridSettings.contentChildren[0].grabToImage(image => {
+                gridSettings.contentItem.parent.grabToImage(image => {
                     check(image.saveToFile(dir + "/settings-pl.png"), "Polish settings screenshot");
+                    clickControl(gridSettings, "Increase parallel requests");
+                    clickControl(gridSettings, "English");
+                    clickControl(gridSettings, "Appearance");
+                    gridSettings.contentItem.parent.grabToImage(dark => {
+                        check(dark.saveToFile(dir + "/appearance-dark.png"), "Dark appearance screenshot");
+                        checkThemeCards();
+                        clickControl(gridSettings, "Light");
+                        clickControl(gridSettings, "Blue");
+                        check(app.light && app.scheme.name === "Blue", "Live theme preview");
+                        clickControl(gridSettings, "Cancel");
+                        check(!app.light && app.accentName === "green", "Revert colors on Cancel");
+                        check(app.language === "pl", "Cancel language");
+                        check(!gridSettings.visible && parallelRequests === 1, "Cancel settings");
+                        gridSettingsButton.clicked();
+                    });
                 });
-                clickControl(gridSettings, "Increase parallel requests");
-                clickControl(gridSettings, "English");
-                clickControl(gridSettings, "Cancel");
-                check(app.language === "pl", "Cancel language");
-                check(!gridSettings.visible && parallelRequests === 1, "Cancel settings");
-                gridSettingsButton.clicked();
             }
             if (stage === 19) {
                 check(gridSettings.limit === 1, "Reload saved values");
@@ -405,9 +441,17 @@
                 if (!softwareOnly)
                     clickControl(gridSettings, "Hardware acceleration");
                 clickControl(gridSettings, "English");
-                clickControl(gridSettings, "Apply");
-                check(gridSettingsButton.text === "Settings", "Apply language from grid");
-                check(parallelRequests === 2 && hardwareAcceleration, "Apply settings in main window");
+                clickControl(gridSettings, "Appearance");
+                clickControl(gridSettings, "Light");
+                clickControl(gridSettings, "Violet");
+                gridSettings.contentItem.parent.grabToImage(image => {
+                    checkThemeCards();
+                    check(image.saveToFile(dir + "/appearance.png"), "Appearance screenshot");
+                    clickControl(gridSettings, "Apply");
+                    check(app.light && app.accentName === "violet", "Apply light theme and accent");
+                    check(gridSettingsButton.text === "Settings", "Apply language from grid");
+                    check(parallelRequests === 2 && hardwareAcceleration, "Apply settings in main window");
+                });
             }
             if (stage === 20) {
                 check(tiles.itemAt(1).mode.startsWith("Replay") && app.start > 0, "Replay after settings change");

@@ -22,11 +22,36 @@ pub enum Language {
     En,
 }
 
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    Light,
+    #[default]
+    #[serde(other)]
+    Dark,
+}
+
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Accent {
+    Blue,
+    Red,
+    Violet,
+    Pink,
+    Lemon,
+    #[default]
+    #[serde(other)]
+    Green,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct General {
     pub snapshot_dir: String,
     pub language: Language,
+    pub theme: Theme,
+    pub accent: Accent,
+    pub keep_streams: bool,
     pub hardware: bool,
     pub parallel: usize,
 }
@@ -36,6 +61,9 @@ impl Default for General {
         Self {
             snapshot_dir: String::new(),
             language: Language::En,
+            theme: Theme::Dark,
+            accent: Accent::Green,
+            keep_streams: false,
             hardware: true,
             parallel: 4,
         }
@@ -125,6 +153,9 @@ mod tests {
         assert_eq!(General::load(dir).parallel, 4);
         fs::write(dir.join("settings.json"), br#"{"parallel":2}"#).unwrap();
         assert_eq!(General::load(dir).language, Language::En);
+        assert_eq!(General::load(dir).theme, Theme::Dark);
+        assert_eq!(General::load(dir).accent, Accent::Green);
+        assert!(!General::load(dir).keep_streams);
         assert!(General::load(dir).snapshot_dir.is_empty());
         write_json(
             dir,
@@ -132,6 +163,9 @@ mod tests {
             &General {
                 snapshot_dir: "Zdjęcia".into(),
                 language: Language::Pl,
+                theme: Theme::Light,
+                accent: Accent::Violet,
+                keep_streams: true,
                 hardware: false,
                 parallel: 3,
             },
@@ -141,6 +175,9 @@ mod tests {
         assert!(!loaded.hardware);
         assert_eq!(loaded.parallel, 3);
         assert_eq!(loaded.language, Language::Pl);
+        assert_eq!(loaded.theme, Theme::Light);
+        assert_eq!(loaded.accent, Accent::Violet);
+        assert!(loaded.keep_streams);
         assert_eq!(loaded.snapshot_dir, "Zdjęcia");
     }
 }
