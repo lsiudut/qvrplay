@@ -7,6 +7,7 @@ mod media;
 mod mux;
 mod qvr;
 mod recent;
+mod settings;
 use media::Cancel;
 use qvr::Qvr;
 use serde_json::{Value, json};
@@ -52,6 +53,27 @@ extern "C" fn request(s: *const c_char) {
     let mut state = STATE.lock().unwrap();
     let token = m["token"].as_i64().unwrap_or_default();
     match m["op"].as_str().unwrap_or("") {
+        "settings" => {
+            let Ok(mut general) = serde_json::from_value::<settings::General>(m.clone()) else {
+                return;
+            };
+            general.apply();
+            if let Some(q) = &state.q {
+                q.set_request_limit(general.parallel);
+            }
+            drop(state);
+            let mut failed = general.save().is_err();
+            if let (Some(dir), Some(host)) = (recent::directory(), m["host"].as_str()) {
+                match recent::set_limit(&dir, host, general.parallel) {
+                    Ok(Some(rows)) => emit(json!({"type":"recent", "rows":rows})),
+                    Ok(None) => (),
+                    Err(_) => failed = true,
+                }
+            }
+            if failed {
+                emit(json!({"type":"settingsError"}));
+            }
+        }
         "login" => {
             thread::spawn(move || {
                 let field = |k: &str| m[k].as_str().unwrap_or("");
@@ -211,6 +233,10 @@ fn main() {
         return;
     }
     diagnostics::init();
+    let general = settings::General::startup();
+    emit(
+        json!({"type":"settings","general":general,"softwareOnly":std::env::var_os("QVRPLAY_SOFTWARE").is_some()}),
+    );
     if let Some(dir) = recent::directory()
         && let Ok(rows) = recent::load(&dir)
     {

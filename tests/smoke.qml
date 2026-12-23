@@ -47,6 +47,25 @@
             }
         }
 
+        function clickControl(panel, name) {
+            function find(item) {
+                for (let child of item.children) {
+                    if (child.checked !== undefined && (child.text === name || child.Accessible.name === name))
+                        return child;
+                    let hit = find(child);
+                    if (hit)
+                        return hit;
+                }
+                return null;
+            }
+            let button = find(panel.contentItem);
+            if (!button) {
+                check(false, "Missing control " + name);
+                return;
+            }
+            pointerEvents.mouseClick(button, button.width / 2, button.height / 2, Qt.LeftButton, Qt.NoModifier, 1);
+        }
+
         interval: 1700
         repeat: true
         running: true
@@ -82,8 +101,18 @@
                         host.text = "demo.invalid";
                         user.text = "Demo";
                         password.text = "demo";
-                        parallelRequests = 1; // Four video sinks must work even with a single slot.
-                        login();
+                        loginSettingsButton.clicked();
+                        loginSettings.contentChildren[0].grabToImage(image => {
+                            check(image.saveToFile(dir + "/settings.png"), "Settings screenshot");
+                            check(loginSettings.opened && loginSettings.limit === 4, "Login settings");
+                            if (!softwareOnly)
+                                clickControl(loginSettings, "Hardware acceleration");
+                            for (let n = 0; n < 3; n++)
+                                clickControl(loginSettings, "Decrease parallel requests");
+                            clickControl(loginSettings, "Apply");
+                            check(!loginSettings.visible && parallelRequests === 1 && (softwareOnly || !hardwareAcceleration), "Apply login settings");
+                            login();
+                        });
                     });
                 });
                 stage++;
@@ -110,6 +139,7 @@
             }
             if (stage === 0) {
                 check(app.visibility === Window.Maximized, "Restore saved maximized grid");
+                check(tiles.itemAt(0).mode.endsWith("CPU"), "Forced CPU");
                 app.showNormal();
                 drawer = "Alerts";
             }
@@ -235,6 +265,25 @@
                 let dateToPlay = chosen.a;
                 chosen.clicked();
                 check(!dates.visible && !scanning && app.start === dateToPlay && day === dateToPlay, "Seek selected day");
+                gridSettingsButton.clicked();
+            }
+            if (stage === 18) {
+                check(gridSettings.opened && gridSettings.limit === 1, "Main window settings");
+                clickControl(gridSettings, "Increase parallel requests");
+                clickControl(gridSettings, "Cancel");
+                check(!gridSettings.visible && parallelRequests === 1, "Cancel settings");
+                gridSettingsButton.clicked();
+            }
+            if (stage === 19) {
+                check(gridSettings.limit === 1, "Reload saved values");
+                clickControl(gridSettings, "Increase parallel requests");
+                if (!softwareOnly)
+                    clickControl(gridSettings, "Hardware acceleration");
+                clickControl(gridSettings, "Apply");
+                check(parallelRequests === 2 && hardwareAcceleration, "Apply settings in main window");
+            }
+            if (stage === 20) {
+                check(tiles.itemAt(1).mode.startsWith("Replay") && app.start > 0, "Replay after settings change");
                 Qt.quit();
             }
             stage++;

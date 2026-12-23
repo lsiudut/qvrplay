@@ -1,0 +1,126 @@
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::{
+    env, fs,
+    io::Read,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+static HARDWARE: AtomicBool = AtomicBool::new(true);
+
+pub fn hardware_enabled() -> bool {
+    HARDWARE.load(Ordering::Relaxed) && env::var_os("QVRPLAY_SOFTWARE").is_none()
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct General {
+    pub hardware: bool,
+    pub parallel: usize,
+}
+
+impl Default for General {
+    fn default() -> Self {
+        Self {
+            hardware: true,
+            parallel: 4,
+        }
+    }
+}
+
+impl General {
+    fn load(dir: &Path) -> Self {
+        fs::File::open(dir.join("settings.json"))
+            .ok()
+            .and_then(|f| serde_json::from_reader(f.take(4096)).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn apply(&mut self) {
+        self.parallel = self.parallel.clamp(1, 16);
+        HARDWARE.store(self.hardware, Ordering::Relaxed);
+    }
+
+    pub fn startup() -> Self {
+        let mut settings = config_dir().as_deref().map(Self::load).unwrap_or_default();
+        settings.apply();
+        settings
+    }
+
+    pub fn save(&self) -> Result<()> {
+        if let Some(dir) = config_dir() {
+            write_json(&dir, "settings.json", self)?;
+        }
+        Ok(())
+    }
+}
+
+fn config_dir() -> Option<PathBuf> {
+    #[cfg(feature = "smoke")]
+    if *crate::demo::ENABLED {
+        return env::var_os("QVRPLAY_SMOKE_DIR").map(PathBuf::from);
+    }
+    if *crate::demo::ENABLED || (cfg!(feature = "smoke") && env::var_os("QVRPLAY_PROBE").is_some())
+    {
+        return None;
+    }
+    directory("XDG_CONFIG_HOME", ".config")
+}
+
+pub fn directory(variable: &str, fallback: &str) -> Option<PathBuf> {
+    let base = env::var_os(variable)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .map(|p| p.join(fallback))
+        })?;
+    Some(base.join("qvrplay"))
+}
+
+pub fn create_private_directory(dir: &Path) -> Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(true).create(dir)?;
+    Ok(())
+}
+
+pub fn write_json(dir: &Path, file: &str, value: &impl Serialize) -> Result<()> {
+    create_private_directory(dir)?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer_pretty(&mut temp, value)?;
+    temp.persist(dir.join(file))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn load_defaults_and_saved_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        assert!(General::load(dir).hardware);
+        fs::write(dir.join("settings.json"), b"{").unwrap();
+        assert_eq!(General::load(dir).parallel, 4);
+        write_json(
+            dir,
+            "settings.json",
+            &General {
+                hardware: false,
+                parallel: 3,
+            },
+        )
+        .unwrap();
+        let loaded = General::load(dir);
+        assert!(!loaded.hardware);
+        assert_eq!(loaded.parallel, 3);
+    }
+}

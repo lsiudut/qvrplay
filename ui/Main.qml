@@ -20,6 +20,8 @@ ApplicationWindow {
     property var cameras: []
     property var recentRecorders: []
     property int parallelRequests: 4
+    property bool hardwareAcceleration: true
+    property bool softwareOnly: false
     property var order: []
     property int active: -1
     property int solo: -1
@@ -616,6 +618,17 @@ ApplicationWindow {
         function onEventReady(data) {
             let e = JSON.parse(data);
             switch (e.type) {
+            case "settings":
+                hardwareAcceleration = e.general.hardware;
+                parallelRequests = e.general.parallel;
+                softwareOnly = e.softwareOnly;
+                break;
+            case "settingsError":
+                if (connected)
+                    toast("Settings applied, but could not be saved.");
+                else
+                    failure = "Settings applied, but could not be saved.";
+                break;
             case "recent":
                 setRecents(e.rows, e.forgot);
                 break;
@@ -745,19 +758,19 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "J"
-        enabled: connected && order.length > 0 && (start > 0 || day === midnight(now, 0))
+        enabled: !gridSettings.visible && connected && order.length > 0 && (start > 0 || day === midnight(now, 0))
         onActivated: jump(-10)
     }
 
     Shortcut {
         sequence: "L"
-        enabled: connected && start > 0
+        enabled: !gridSettings.visible && connected && start > 0
         onActivated: jump(10)
     }
 
     Shortcut {
         sequence: "Space"
-        enabled: start > 0
+        enabled: !gridSettings.visible && start > 0
         onActivated: pause()
     }
 
@@ -769,7 +782,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "F11"
-        enabled: active >= 0
+        enabled: !gridSettings.visible && active >= 0
         onActivated: fullscreen(active)
     }
 
@@ -794,6 +807,11 @@ ApplicationWindow {
                 showNormal();
         }
 
+        SettingsPanel {
+            id: loginSettings
+            parent: loginWindow.contentItem
+        }
+
         Rectangle {
             id: loginScene
             anchors.fill: parent
@@ -804,59 +822,27 @@ ApplicationWindow {
                 anchors.margins: 30
                 spacing: 8
 
-                Brand {
+                RowLayout {
+                    Layout.fillWidth: true
+                    Brand {}
+                    Item { Layout.fillWidth: true }
+                    Action {
+                        id: loginSettingsButton
+                        text: "Settings"
+                        enabled: !busy
+                        onClicked: loginSettings.open()
+                    }
                 }
 
-                Item {
-                    Layout.preferredHeight: 5
-                }
-
+                Item { Layout.preferredHeight: 5 }
                 Txt {
                     text: "Connect to a recorder"
                     font.pixelSize: 23
                     font.weight: Font.DemiBold
                 }
-
-                RowLayout {
-                    Layout.fillWidth: true
+                Caption {
+                    text: "QVR Pro   /   HTTPS"
                     Layout.bottomMargin: 2
-                    spacing: 5
-                    enabled: !busy
-
-                    Caption {
-                        text: "QVR Pro   /   HTTPS"
-                        Layout.fillWidth: true
-                    }
-
-                    Caption {
-                        text: "Parallel requests"
-                    }
-
-                    Action {
-                        implicitHeight: 26
-                        leftPadding: 8
-                        rightPadding: 8
-                        text: "−"
-                        Accessible.name: "Decrease parallel requests"
-                        enabled: parallelRequests > 1
-                        onClicked: parallelRequests--
-                    }
-
-                    Txt {
-                        Layout.preferredWidth: 20
-                        horizontalAlignment: Text.AlignHCenter
-                        text: parallelRequests
-                    }
-
-                    Action {
-                        implicitHeight: 26
-                        leftPadding: 8
-                        rightPadding: 8
-                        text: "+"
-                        Accessible.name: "Increase parallel requests"
-                        enabled: parallelRequests < 16
-                        onClicked: parallelRequests++
-                    }
                 }
 
                 Field {
@@ -1036,6 +1022,11 @@ ApplicationWindow {
 
     }
 
+    SettingsPanel {
+        id: gridSettings
+        parent: app.contentItem
+    }
+
     Item {
         id: scene
 
@@ -1104,6 +1095,12 @@ ApplicationWindow {
                     text: "Full screen"
                     enabled: active >= 0
                     onClicked: fullscreen(active)
+                }
+
+                Action {
+                    id: gridSettingsButton
+                    text: "Settings"
+                    onClicked: gridSettings.open()
                 }
 
                 Action {
@@ -2531,6 +2528,175 @@ ApplicationWindow {
 
         }
 
+    }
+
+    component SettingsPanel: Popup {
+        id: settingsPopup
+
+        property int limit: 4
+        property bool hardware: true
+        readonly property bool dirty: limit !== app.parallelRequests || hardware !== app.hardwareAcceleration
+
+        function apply() {
+            let restart = hardware !== app.hardwareAcceleration;
+            app.parallelRequests = limit;
+            app.hardwareAcceleration = hardware;
+            app.send({op: "settings", host: host.text.trim(), hardware: hardware, parallel: limit});
+            if (restart && app.connected && !app.pausedAt)
+                app.revision++;
+            close();
+        }
+
+        anchors.centerIn: parent
+        width: 376
+        height: 350
+        padding: 22
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        onAboutToShow: {
+            limit = app.parallelRequests;
+            hardware = app.hardwareAcceleration;
+        }
+        Overlay.modal: Rectangle { color: "#99060a10" }
+        background: Rectangle {
+            color: panel
+            radius: 14
+            border.color: "#354052"
+        }
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 8
+
+            Txt {
+                text: "Settings"
+                font.pixelSize: 21
+                font.weight: Font.DemiBold
+            }
+
+            TabBar {
+                Layout.fillWidth: true
+                implicitHeight: 34
+                background: Rectangle {
+                    color: "transparent"
+                    Rectangle { width: parent.width; height: 1; anchors.bottom: parent.bottom; color: line }
+                }
+                TabButton {
+                    width: 74
+                    text: "General"
+                    contentItem: Txt {
+                        text: "General"
+                        horizontalAlignment: Text.AlignHCenter
+                        color: accent
+                        font.weight: Font.DemiBold
+                    }
+                    background: Item {
+                        Rectangle { width: parent.width; height: 2; anchors.bottom: parent.bottom; color: accent }
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Txt {
+                    text: "Hardware acceleration"
+                    font.weight: Font.DemiBold
+                    Layout.fillWidth: true
+                }
+                Switch {
+                    id: acceleration
+                    Accessible.name: "Hardware acceleration"
+                    enabled: !app.softwareOnly
+                    checked: enabled && settingsPopup.hardware
+                    onToggled: settingsPopup.hardware = checked
+                    padding: 0
+                    implicitWidth: 42
+                    implicitHeight: 30
+                    indicator: Rectangle {
+                        width: 42
+                        height: 24
+                        anchors.verticalCenter: parent.verticalCenter
+                        radius: 12
+                        color: acceleration.checked ? accent : "#45536a"
+                        border.color: acceleration.visualFocus ? ink : "transparent"
+                        Rectangle {
+                            width: 18
+                            height: 18
+                            radius: 9
+                            x: acceleration.checked ? 21 : 3
+                            y: 3
+                            color: acceleration.checked ? "#0c2725" : ink
+                            Behavior on x { NumberAnimation { duration: 100 } }
+                        }
+                    }
+                }
+            }
+
+            Caption {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: app.softwareOnly ? "QVRPLAY_SOFTWARE forces CPU decoding for this session." :
+                      "Use VA-API for video decoding when available. Changing this restarts the visible streams."
+            }
+
+            Rectangle { Layout.fillWidth: true; height: 1; color: line }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Txt {
+                    text: "Parallel requests"
+                    font.weight: Font.DemiBold
+                    Layout.fillWidth: true
+                }
+                Action {
+                    text: "−"
+                    implicitWidth: 32
+                    implicitHeight: 30
+                    leftPadding: 0
+                    rightPadding: 0
+                    Accessible.name: "Decrease parallel requests"
+                    enabled: settingsPopup.limit > 1
+                    onClicked: settingsPopup.limit--
+                }
+                Txt {
+                    Layout.preferredWidth: 28
+                    horizontalAlignment: Text.AlignHCenter
+                    text: settingsPopup.limit
+                }
+                Action {
+                    text: "+"
+                    implicitWidth: 32
+                    implicitHeight: 30
+                    leftPadding: 0
+                    rightPadding: 0
+                    Accessible.name: "Increase parallel requests"
+                    enabled: settingsPopup.limit < 16
+                    onClicked: settingsPopup.limit++
+                }
+            }
+            Caption {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: "Allow 1–16 simultaneous requests to the recorder. Default is 4. Try 2 if the recorder reports HTTP 503."
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 8
+                Item { Layout.fillWidth: true }
+                Action {
+                    text: "Cancel"
+                    flatStyle: true
+                    onClicked: settingsPopup.close()
+                }
+                Action {
+                    text: "Apply"
+                    primary: true
+                    enabled: settingsPopup.dirty
+                    onClicked: settingsPopup.apply()
+                }
+            }
+        }
     }
 
     component Txt: Text {

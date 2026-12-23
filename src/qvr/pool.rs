@@ -16,6 +16,7 @@ pub(super) enum Priority {
 
 #[derive(Default)]
 struct State {
+    limit: usize,
     active: usize,
     waiting: [usize; 3],
     resume: Option<Instant>,
@@ -24,7 +25,6 @@ struct State {
 }
 
 pub(super) struct Pool {
-    limit: usize,
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -47,11 +47,19 @@ impl Drop for Permit<'_> {
 impl Pool {
     pub fn new(limit: usize) -> Self {
         Self {
-            limit: limit.clamp(1, 16),
-            state: Mutex::default(),
+            state: Mutex::new(State {
+                limit: limit.clamp(1, 16),
+                ..State::default()
+            }),
             changed: Condvar::new(),
         }
     }
+    // Existing transfers keep their permits. A lower limit drains naturally.
+    pub fn set_limit(&self, limit: usize) {
+        self.state.lock().unwrap().limit = limit.clamp(1, 16);
+        self.changed.notify_all();
+    }
+
     pub fn requests<'a>(
         &'a self,
         priority: Priority,
@@ -124,9 +132,7 @@ impl<'a> Requests<'a> {
                 pool.changed.notify_all();
                 bail!("Recorder busy. Try again shortly.")
             }
-            if cooldown.is_zero()
-                && s.active < pool.limit
-                && s.waiting[..rank].iter().all(|&n| n == 0)
+            if cooldown.is_zero() && s.active < s.limit && s.waiting[..rank].iter().all(|&n| n == 0)
             {
                 s.waiting[rank] -= 1;
                 s.active += 1;
@@ -135,13 +141,13 @@ impl<'a> Requests<'a> {
                 {
                     s.resume = Some(now + Duration::from_millis(120));
                 }
-                let active = s.active;
+                let (active, limit) = (s.active, s.limit);
                 drop(s);
                 trace!(
                     "HTTP pool {:?} active={}/{} waited_ms={}",
                     self.priority,
                     active,
-                    pool.limit,
+                    limit,
                     start.elapsed().as_millis()
                 );
                 return Ok(Permit(pool));
@@ -161,6 +167,28 @@ impl<'a> Requests<'a> {
 mod tests {
     use super::*;
     use std::{sync::Barrier, thread};
+
+    #[test]
+    fn resize_pool_with_transfers_in_flight() {
+        let pool = Pool::new(1);
+        let requests = pool.requests(Priority::Playback, None);
+        let held = requests.acquire().unwrap();
+        thread::scope(|scope| {
+            let waiter = scope.spawn(|| requests.acquire().unwrap());
+            while pool.state.lock().unwrap().waiting[1] == 0 {
+                thread::yield_now();
+            }
+            pool.set_limit(2);
+            let second = waiter.join().unwrap();
+            pool.set_limit(0);
+            assert_eq!(pool.state.lock().unwrap().active, 2);
+            assert_eq!(pool.state.lock().unwrap().limit, 1);
+            drop((held, second));
+            let _permit = requests.acquire().unwrap();
+            pool.set_limit(17);
+            assert_eq!(pool.state.lock().unwrap().limit, 16);
+        });
+    }
 
     #[test]
     fn bounded_and_reusable() {

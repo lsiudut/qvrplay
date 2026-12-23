@@ -16,7 +16,7 @@ target/release/qvrplay
 
 The demo is offline. Four virtual channels play the same two-second H.264 test pattern embedded in the executable. The player packages it as MPEG-TS in memory for live view and reuses the original frames for replay. No encoder is required. Camera names, activity and availability are simulated. Exit the demo process and launch normally for a real connection.
 
-![QVR Play login window with the recorder address, username and parallel request limit](login.png)
+![QVR Play login window with Settings and recorder fields](login.png)
 
 Enter a NAS hostname or IP, optionally followed by the HTTPS port, such as `192.0.2.20:443`. Use a QVR account with viewing and playback permissions. Only single-step password login is implemented. No password is saved. The default **Allow untrusted certificates** setting encrypts traffic but does not authenticate the recorder. An active intermediary could steal the credentials and video. Use this setting only on a trusted network. Clear the checkbox for certificate verification. All client requests require HTTPS. Redirects, proxies and cross-origin media are disabled. Session IDs may appear in NAS access logs. Disconnect drops the client session locally.
 
@@ -24,7 +24,13 @@ The login screen remembers the eight most recently used recorders. After a succe
 
 Login uses a fixed-size window. After login the camera grid restores its last size and maximized state from `$XDG_STATE_HOME/qvrplay/window.ini` (by default `~/.local/state/qvrplay/window.ini`). On Wayland the compositor chooses the position. On desktops that allow positioning, the player restores the saved position or centers the window if the old location is off screen. Expanding one camera does not overwrite the saved grid layout.
 
-**Parallel requests** sets the recorder connection’s HTTP concurrency limit from 1 to 16, with a default of 4. If the recorder frequently returns HTTP 503, try 2. Playback session cleanup has first priority, followed by playback and exports, then background work. Live and replay streams release their slots after startup, so the limit does not restrict the number of tiles. HTTP 429 and 503 pause the pool. Foreground GETs retry up to twice with backoff. The debug log records slot usage, queue waits and cooldowns.
+## General settings
+
+Choose **Settings → General** on the login screen or in the camera window. **Apply** saves your preferences in `$XDG_CONFIG_HOME/qvrplay/settings.json` (by default `~/.config/qvrplay/settings.json`). The demo leaves your settings untouched.
+
+**Hardware acceleration** enables VA-API for live video, replay and recording previews when available. Changing it restarts visible streams at the current playhead. A paused replay picks up the change when you resume. `QVRPLAY_SOFTWARE=1` forces software decoding for the session.
+
+**Parallel requests** sets the recorder connection’s HTTP concurrency limit from 1 to 16, with a default of 4. Changes take effect immediately. In-flight requests can finish. Choosing a recent recorder restores its saved limit. If the recorder frequently returns HTTP 503, try 2. Playback session cleanup has first priority, followed by playback and exports, then background work. Live and replay streams release their slots after startup, so the limit does not restrict the number of tiles. HTTP 429 and 503 pause the pool. Foreground GETs retry up to twice with backoff. The debug log records slot usage, queue waits and cooldowns.
 
 ## Viewer accounts and diagnostics
 

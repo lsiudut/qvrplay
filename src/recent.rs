@@ -34,7 +34,7 @@ pub fn window_directory() -> Option<PathBuf> {
         return env::var_os("QVRPLAY_SMOKE_DIR").map(PathBuf::from);
     }
     let dir = directory()?;
-    create_private_directory(&dir).ok()?;
+    crate::settings::create_private_directory(&dir).ok()?;
     Some(dir)
 }
 
@@ -43,27 +43,7 @@ pub fn directory() -> Option<PathBuf> {
     {
         return None;
     }
-    let base = env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| {
-            env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
-                .map(|p| p.join(".local/state"))
-        })?;
-    Some(base.join("qvrplay"))
-}
-
-fn create_private_directory(dir: &Path) -> Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.recursive(true).create(dir)?;
-    Ok(())
+    crate::settings::directory("XDG_STATE_HOME", ".local/state")
 }
 
 // Keep the last port for connecting, but key the entry by hostname alone.
@@ -100,11 +80,28 @@ pub fn update(dir: &Path, host: &str, login: Option<(&str, usize)>) -> Result<Ve
         );
         list.truncate(LIMIT);
     }
-    create_private_directory(dir)?;
-    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-    serde_json::to_writer_pretty(&mut temp, &list)?;
-    temp.persist(dir.join(FILE))?;
+    crate::settings::write_json(dir, FILE, &list)?;
     Ok(list)
+}
+
+// Changing concurrency must not promote a recorder or save an unverified login.
+pub fn set_limit(dir: &Path, host: &str, parallel: usize) -> Result<Option<Vec<Recorder>>> {
+    let Some(target) = key(host) else {
+        return Ok(None);
+    };
+    let mut rows = load(dir)?;
+    let Some(row) = rows
+        .iter_mut()
+        .find(|row| key(&row.host).as_ref() == Some(&target))
+    else {
+        return Ok(None);
+    };
+    if row.parallel == parallel {
+        return Ok(None);
+    }
+    row.parallel = parallel;
+    crate::settings::write_json(dir, FILE, &rows)?;
+    Ok(Some(rows))
 }
 
 #[cfg(test)]
@@ -138,6 +135,18 @@ mod tests {
                 assert_eq!(fs::metadata(p).unwrap().permissions().mode() & 0o077, 0);
             }
         }
+    }
+
+    #[test]
+    fn settings_only_update_known_recorders_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        update(dir.path(), "a.test:8443", Some(("alice", 4))).unwrap();
+        update(dir.path(), "b.test", Some(("bob", 6))).unwrap();
+        assert!(set_limit(dir.path(), "new.test", 9).unwrap().is_none());
+        let rows = set_limit(dir.path(), "A.test", 2).unwrap().unwrap();
+        assert_eq!(rows[0].parallel, 6);
+        assert_eq!(rows[1].user, "alice");
+        assert_eq!(load(dir.path()).unwrap()[1].parallel, 2);
     }
 
     #[test]

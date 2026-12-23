@@ -167,6 +167,10 @@ fn local_list(origin: &Url, user: &str) -> Result<Option<Value>> {
     Ok((address(host)? == *origin && list["user"] == user).then_some(list))
 }
 impl Qvr {
+    pub fn set_request_limit(&self, limit: usize) {
+        self.pool.set_limit(limit);
+    }
+
     pub fn login(
         host: &str,
         user: &str,

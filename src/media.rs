@@ -42,7 +42,7 @@ pub fn preview_recording(
     mut archive: crate::qvr::Archive<'_>,
     cancel: &AtomicBool,
 ) -> Result<()> {
-    let va = std::env::var_os("QVRPLAY_SOFTWARE").is_none();
+    let va = crate::settings::hardware_enabled();
     let decoder = Decoder(unsafe { create_preview(token, va, at) });
     let mut bytes = 0;
     for preroll in 0..160 {
@@ -126,7 +126,7 @@ fn decoder(clock: &mut Clock) -> Decoder {
     Decoder(unsafe {
         create_decoder(
             clock.id,
-            std::env::var_os("QVRPLAY_SOFTWARE").is_none(),
+            crate::settings::hardware_enabled(),
             std::ptr::from_mut(clock).cast(),
         )
     })
