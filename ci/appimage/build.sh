@@ -29,14 +29,14 @@ if [[ ! -e $qt/.ready ]]; then
         7zz x -y '-x!lib/*.so' '-x!lib/libav*.so*' '-x!lib/libsw*.so*' -o"$dir" "$work/deps/$module.7z" >/dev/null
     done
     # Avoid extracting chained SDK symlinks. Link directly to each real file.
-    for lib in "$qt"/lib/libQt6*.so.6.8.3; do
-        ln -sfn "$(basename "$lib")" "${lib%.6.8.3}"
+    for lib in "$qt"/lib/libQt6*.so.6.12.1; do
+        ln -sfn "$(basename "$lib")" "${lib%.6.12.1}"
     done
     sed -i "s|^prefix=.*|prefix=$qt|" "$qt"/lib/pkgconfig/*.pc
     printf '[Paths]\nPrefix=..\n' > "$qt/bin/qt.conf"
     touch "$qt/.ready"
 fi
-# Build the matching FFmpeg 7.1 ABI with VA-API and VDPAU. Only install
+# Build the matching FFmpeg 9.0 ABI with VA-API and VDPAU. Only install
 # codecs, containers and parsers used by the viewer and offline demo.
 ff=$work/ffmpeg
 if [[ ! -e $ff/.ready ]]; then
@@ -63,10 +63,7 @@ CARGO_ENCODED_RUSTFLAGS="-Clink-args=$(pkg-config --libs Qt6Quick Qt6Multimedia 
 export CARGO_ENCODED_RUSTFLAGS
 cargo test --release --locked --quiet -j "$jobs"
 
-# Qt 6.8 reopens the loadData base URL when resolving inherited inline
-# components. Make qrc:/Main.qml available to the engine in this build.
-printf '<RCC><qresource><file alias="Main.qml">%s/ui/Main.qml</file></qresource></RCC>\n' "$repo" > "$work/main.qrc"
-"$qt/libexec/rcc" --name qvrplay "$work/main.qrc" -o "$work/main.cpp"
-g++ -fPIC -O2 -c "$work/main.cpp" -o "$work/main.o"
-cargo rustc --bin qvrplay --release --locked -j "$jobs" -- -C "link-arg=$work/main.o"
+cargo build --release --locked -j "$jobs"
+# Fail the build if a change to the SDK silently disables texture import.
+nm -DC "$CARGO_TARGET_DIR/release/qvrplay" | grep -F 'QDmaBufVideoBuffer::mapTextures'
 bash "$recipe/package.sh"

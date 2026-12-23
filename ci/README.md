@@ -40,6 +40,18 @@ ls -lh "$work/out"
 
 The GitHub runner uses Docker with the same container recipe. [build.sh](appimage/build.sh) checks downloaded archives against [sources.txt](appimage/sources.txt), builds FFmpeg and links QVR Play. [package.sh](appimage/package.sh) assembles the image and checks playback without a recorder.
 
-The Linux preview targets Debian 12 or newer compatible desktops with glibc 2.36+, system graphics drivers, fonts, X11 or Wayland and PulseAudio client libraries. Qt 6.8.3 and FFmpeg 7.1.6 travel with the app. VA-API and VDPAU decoding are compiled in. The Qt 6.12 DMA-BUF display path is unavailable in this build. The smoke test uses software decoding. ONNX Runtime and models are separate downloads.
+The Linux preview targets Debian 12 or newer compatible desktops with glibc 2.36+, system graphics drivers, fonts, X11 or Wayland and PulseAudio client libraries. The image bundles the official Qt 6.12.1 Linux SDK runtime libraries and a matching FFmpeg 9.0.3 build with VA-API and VDPAU decoding. ONNX Runtime and models are separate downloads.
+
+### Verify DMA-BUF display
+
+The build checks that the executable links to Qt's DMA-BUF texture importer. The launcher prefers the host VA-API and VDPAU loaders so they match the installed drivers, with Debian loaders bundled as a fallback. Keep the Qt private headers and runtime libraries at the same version when updating the SDK. The automated smoke test exercises the software fallback.
+
+To test zero-copy display on a desktop with VA-API and OpenGL/EGL, run the demo from a writable directory and inspect the new entries in `qvrplay.log`.
+
+```sh
+QVRPLAY_VIDEO_STATS=1 ./QVRPlay-x86_64.AppImage --demo --debug
+```
+
+Look for `backend=VA-API` and `dmabuf=true` for the same job. If the driver cannot import the surface, playback can continue with a CPU transfer.
 
 Before public releases, review third-party redistribution requirements, including corresponding sources. The image includes notices, Qt software bills of materials and the build recipe under `usr/share/doc/qvrplay`.

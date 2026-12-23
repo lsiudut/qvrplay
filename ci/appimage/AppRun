@@ -5,4 +5,17 @@ export LD_LIBRARY_PATH="$root/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export QT_PLUGIN_PATH="$root/plugins"
 export QT_QPA_PLATFORM_PLUGIN_PATH="$root/plugins/platforms"
 export QML_IMPORT_PATH="$root/qml" QML2_IMPORT_PATH="$root/qml"
+# Keep the host's VA-API and VDPAU loaders paired with its GPU drivers.
+# The Debian build's libva may predate the host driver's init entry point.
+va=$root/lib/va
+vdpau=$root/lib/vdpau
+for dir in /usr/lib/x86_64-linux-gnu /usr/lib64 /usr/lib; do
+    if [ -r "$dir/libva.so.2" ] && [ -r "$dir/libva-drm.so.2" ]; then
+        va=
+    fi
+    if [ -r "$dir/libvdpau.so.1" ]; then
+        vdpau=
+    fi
+done
+export LD_LIBRARY_PATH="$LD_LIBRARY_PATH${va:+:$va}${vdpau:+:$vdpau}"
 exec "$root/bin/qvrplay" "$@"
