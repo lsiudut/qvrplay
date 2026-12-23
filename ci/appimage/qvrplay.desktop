@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=QVR Play
+GenericName=Network video recorder viewer
+GenericName[pl]=Przeglądarka nagrań monitoringu
+Comment=Watch live cameras and review QVR Pro recordings
+Comment[pl]=Oglądaj obraz na żywo i przeglądaj nagrania z QVR Pro
+Exec=qvrplay
+Icon=qvrplay
+Terminal=false
+Categories=AudioVideo;Video;Player;
+Keywords=QNAP;QVR;NVR;CCTV;camera;
+Actions=Demo;
+
+[Desktop Action Demo]
+Name=Try the offline demo
+Name[pl]=Uruchom demonstrację offline
+Exec=qvrplay --demo

@@ -1,0 +1,45 @@
+name: Android preview
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['android/**', 'src/qvr/**', '.github/workflows/android.yml', 'assets/demo.h264', 'tests/sample.hevc']
+  pull_request:
+    paths: ['android/**', 'src/qvr/**', '.github/workflows/android.yml', 'assets/demo.h264', 'tests/sample.hevc']
+
+permissions:
+  contents: read
+
+jobs:
+  arm64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: 1.98.1
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            android/*.gradle
+            android/gradle/wrapper/gradle-wrapper.properties
+      - name: Install build tools
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-linux-android
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.3.13750724"
+      - name: Test, build and verify preview
+        run: |
+          android/build.sh testDebugUnitTest lintDebug assembleDebug
+          apk=android/build/outputs/apk/debug/qvrplay-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$apk"
+          unzip -t "$apk" lib/arm64-v8a/libqvrplay_android.so
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: qvrplay-android-arm64
+          path: android/build/outputs/apk/debug/qvrplay-debug.apk
+          if-no-files-found: error

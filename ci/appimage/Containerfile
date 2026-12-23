@@ -1,0 +1,10 @@
+FROM docker.io/library/rust:1.98.1-slim-bookworm
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    ca-certificates curl g++ make nasm pkg-config python3 7zip xz-utils squashfs-tools \
+    libgl-dev libegl-dev libva-dev libvdpau-dev libdrm-dev libpulse0 libasound2 \
+    libfontconfig1 libglib2.0-0 libdbus-1-3 libxkbcommon-x11-0 libxcb-cursor0 \
+    libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 \
+    libxcb-xinerama0 libxcb-xkb1 libx11-xcb1 libxrandr2 libxrender1 libxi6 libsm6 \
+    libwayland-client0 libwayland-cursor0 libwayland-egl1 libwayland-server0 \
+    fonts-dejavu-core desktop-file-utils \
+    && rm -rf /var/lib/apt/lists/*

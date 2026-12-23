@@ -1,0 +1,10 @@
+d8fe882cae71284a7ca906b70b42840376882fe96f22fce1ba5a7a70ceeec799 qtbase.7z https://download.qt.io/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/qt.qt6.683.linux_gcc_64/6.8.3-0-202503201345qtbase-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z
+e330eb3abed3e0b9c9a278da971ec67306969f35020a3d54350a6ee86d57983d qtsvg.7z https://download.qt.io/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/qt.qt6.683.linux_gcc_64/6.8.3-0-202503201345qtsvg-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z
+6330a5ed0138393468be3ddcca458606e14a607f7191d8dbad3978004bdf29ee qtdeclarative.7z https://download.qt.io/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/qt.qt6.683.linux_gcc_64/6.8.3-0-202503201345qtdeclarative-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z
+da40cc32c95aa9bf96fcf3e2bfe19055c93cc1ae297bd7cd3cf532aaef634cff qtwayland.7z https://download.qt.io/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/qt.qt6.683.linux_gcc_64/6.8.3-0-202503201345qtwayland-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z
+5d4fa3b0f8b84ad0d83b423362ccba8a77f295fbaf0bcdc19f1d355b8eb7cfaa qtmultimedia.7z https://download.qt.io/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/qt.qt6.683.addons.qtmultimedia.linux_gcc_64/6.8.3-0-202503201345qtmultimedia-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z
+a2543496e1280c6fa348e0791def5026d5bde9e5749d9fc2244866ab0bee8aed icu.7z https://download.qt.io/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/qt.qt6.683.linux_gcc_64/6.8.3-0-202503201345icu-linux-Rhel8.6-x86_64.7z
+d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f ffmpeg.tar.xz https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz
+2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d runtime-20251108 https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+f3005e195ff74d8812cc1f182a1c446fab678d70a10e3dada497585befee5416 icu-license.txt https://raw.githubusercontent.com/unicode-org/icu/release-73-2/icu4c/LICENSE
+aa154fc9070614bbe7921f89db11efd1dba7a1f3a41685958110e2230f9c0ca1 runtime-license.txt https://raw.githubusercontent.com/AppImage/type2-runtime/20251108/LICENSE
