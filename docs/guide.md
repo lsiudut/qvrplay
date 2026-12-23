@@ -46,6 +46,23 @@ Open **Settings → Appearance** on either window. Choose **Dark** or **Light** 
 - **Show stream timestamp** shows the displayed frame’s local time and adds milliseconds while paused. Wider tiles include the date. Both timestamps and animations are enabled by default.
 - **Show video bitrate** is off by default. It measures compressed video over up to two seconds leading up to the displayed frame. The number excludes network overhead and can differ from network throughput during replay. A dash means there are too few samples.
 
+## Local object detection
+
+Right-click a live or replay tile to expand it, save a snapshot, pause or resume the grid, reset zoom, close the camera or switch YOLO on and off for that camera. Detection starts off. It needs two local files, a runtime library and your chosen model. Neither is included in the player.
+
+1. Install the CPU version of [ONNX Runtime](https://github.com/microsoft/onnxruntime/releases) 1.20 or newer. On Linux, install your distribution’s package providing `libonnxruntime.so` or set `ORT_DYLIB_PATH` to the absolute path of the library. On Windows x64, put `onnxruntime.dll` from the official Windows x64 package beside `qvrplay.exe`.
+2. In **Settings → YOLO**, choose a trusted **.onnx** object detection model. Start with a small model such as YOLOv8n or YOLO11n. If you have Ultralytics installed, you can [export your own weights](https://docs.ultralytics.com/integrations/onnx/) with `yolo export model=yolo11n.pt format=onnx imgsz=640`. Check the model’s license before use.
+3. Keep the **40%** minimum confidence or raise it to reduce false positives. Leave **Object labels** blank to see all classes. For a narrower selection, enter comma-separated labels from the model, for example `person, bicycle, car, truck, dog, cat`. Matching ignores case. A model without label metadata displays numeric IDs such as `#0`.
+4. Choose **Apply**, then right-click a tile and select **Enable YOLO**. The YOLO badge shows how many objects passed the filters. **Disable YOLO** stops sampling that feed. Closing a camera clears its selection. The model path and filters are saved, and each new session starts with detection off.
+
+![YOLO enabled on two synthetic feeds, with a vehicle detected at the loading bay](detection.png)
+
+Detection runs locally on the CPU. One worker samples up to about two frames per second per enabled, visible camera. Slower models and more cameras reduce the rate. A paused image is analyzed once and stepping requests a fresh analysis. Boxes can lag moving objects or miss brief events. They follow zoom and pan and stay out of PNG snapshots and MP4 exports.
+
+The player keeps its existing decoder and display path. With DMA-BUF, each sampled frame requires a full-resolution readback. The worker scales its video planes to fit the model before inference. Other frames and feeds do not need that extra copy. No additional stream is opened.
+
+Use an FP32 model with one RGB input in NCHW layout, batch size one, and one detection output. Supported layouts include YOLOv8/11 class scores with center and size coordinates and end-to-end rows with corner coordinates, score and class ID. Dynamic image dimensions default to 640. Segmentation, pose, classification and native PyTorch files are unsupported.
+
 ## Camera health
 
 The camera list shows connection status independently of recording and playback. Hover over a camera for its status and reconnect count. QVR Play checks the recorder every 15 seconds. A camera that stays in the connecting state for 30 seconds is marked **Inactive**. A failed check gives an unknown status. Past recordings remain accessible.
@@ -174,6 +191,8 @@ cargo test --locked
 cargo clippy --all-targets --all-features -- -D warnings
 tests/smoke.sh
 ```
+
+To exercise ONNX Runtime with your own trusted model, run `QVRPLAY_TEST_MODEL=/path/to/model.onnx cargo test --locked reopen_and_run_model -- --ignored`. This opens the model twice and checks inference on a generated frame after each load.
 
 The smoke test runs Qt offscreen with the QtTest QML module and launches the player with an empty executable search directory. It checks four live video sinks, grid reordering, synchronized replay mode, full screen, settings, calendar navigation, recording scans, alert and timeline previews, clip selection, keyboard navigation, cancellation and queue progression, and an MP4 checked by ffprobe. It prints a temporary directory with screenshots and the clip. This fixture substitutes HTTP response bodies in-process, so it cannot validate TLS, endpoint compatibility or the alarm listener's networking.
 

@@ -3,6 +3,7 @@
 mod diagnostics;
 use diagnostics::trace;
 mod demo;
+mod detection;
 mod downloads;
 mod events;
 mod media;

@@ -586,6 +586,34 @@
             }
             if (stage === 29) {
                 check(backend.frameTime(tiles.itemAt(1).token) > beforeStep, "Live resume advances");
+                const tile = tiles.itemAt(2);
+                check(!detector.feeds.length && !detector.job, "No detection by default");
+                pointerEvents.mouseClick(tile, tile.width / 2, tile.height / 2, Qt.RightButton, Qt.NoModifier, 1);
+                interval = 350;
+            }
+            if (stage === 30) {
+                check(feedMenu.opened && active === 2, "Right-click targets camera");
+                clickControl(feedMenu, "YOLO settings…");
+            }
+            if (stage === 31) {
+                check(gridSettings.opened && findControl(gridSettings, "YOLO").checked, "Detection tab");
+                gridSettings.modelFile = dir + "/missing.onnx";
+                gridSettings.confidence = 65;
+                clickControl(gridSettings, "Apply");
+                check(yoloConfidence === 65 && !detector.job, "Selecting a model stays idle");
+                const tile = tiles.itemAt(2);
+                zoomToken = tile.token;
+                pointerEvents.mouseClick(tile, tile.width / 2, tile.height / 2, Qt.RightButton, Qt.NoModifier, 1);
+            }
+            if (stage === 32) {
+                clickControl(feedMenu, "Enable YOLO");
+                check(tiles.itemAt(2).detecting && !tiles.itemAt(1).detecting, "Per-camera opt in");
+                interval = 650;
+            }
+            if (stage === 33) {
+                check(!detector.feeds.length && !detector.job && notice.startsWith("Cannot open the YOLO model"),
+                      "Bad model stops detection");
+                check(tiles.itemAt(2).token === zoomToken && tiles.itemAt(2).hasFrame, "Stream uninterrupted");
                 Qt.quit();
             }
             stage++;

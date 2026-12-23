@@ -23,6 +23,9 @@
 
 extern "C" void request(const char *);
 extern "C" int64_t video_bitrate(int, int64_t);
+extern "C" void detect_objects(int, const char *, const char *, int, void *,
+                               int, int);
+extern "C" void release_detector();
 extern "C" char *poll_event();
 extern "C" void release_event(char *);
 
@@ -107,6 +110,7 @@ class Bridge : public QObject {
   QImage snapshot;
   QString snapshotName;
   QThreadPool writer;
+  QThreadPool inference;
   const QString settingsPath;
   QPointer<QWindow> grid;
   QRect normal;
@@ -139,6 +143,7 @@ class Bridge : public QObject {
 public:
   explicit Bridge(const QString &path) : settingsPath(path) {
     writer.setMaxThreadCount(1);
+    inference.setMaxThreadCount(1);
     if (!path.isEmpty()) {
       QSettings settings(path, QSettings::IniFormat);
       normal = settings.value("normal").toRect();
@@ -214,6 +219,27 @@ public:
   Q_INVOKABLE QUrl folderUrl(const QString &path) const {
     return QUrl::fromLocalFile(path);
   }
+  // Only the GUI thread touches the sink. The worker owns a reference to
+  // one displayed frame, released as soon as the scaled copy is ready.
+  Q_INVOKABLE bool detect(int id, int job, const QString &path,
+                          const QString &classes, int confidence) {
+    const auto sink = sinks.value(id);
+    if (!sink)
+      return false;
+    auto frame = sink->videoFrame();
+    if (!frame.isValid())
+      return false;
+    inference.start([frame, job, model = path.toUtf8(),
+                     filter = classes.toUtf8(), confidence]() mutable {
+      detect_objects(job, model.constData(), filter.constData(), confidence,
+                     &frame, frame.width(), frame.height());
+    });
+    return true;
+  }
+  Q_INVOKABLE void releaseDetector() {
+    inference.start([] { release_detector(); });
+  }
+
   // Capture before the folder dialog. Never re-read the sink when it closes.
   Q_INVOKABLE bool capture(int id, int channel) {
     auto sink = sinks.value(id);

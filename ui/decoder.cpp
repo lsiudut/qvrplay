@@ -20,6 +20,48 @@ extern "C" void remember_segment_packet(void *, const uint8_t *, int, int64_t,
                                         bool);
 void publishPreview(int, QImage);
 
+// Read the sampled planes directly into a small RGB image. Mapping a DMA-BUF
+// reads back just this frame and does not change delivery of subsequent frames.
+extern "C" bool sample_rgb(void *opaque, uint8_t *rgb, int width, int height,
+                           int stride) {
+  auto frame = std::move(*static_cast<QVideoFrame *>(opaque));
+  AVPixelFormat format;
+  switch (frame.pixelFormat()) {
+  case QVideoFrameFormat::Format_YUV420P:
+    format =
+        frame.surfaceFormat().colorRange() == QVideoFrameFormat::ColorRange_Full
+            ? AV_PIX_FMT_YUVJ420P
+            : AV_PIX_FMT_YUV420P;
+    break;
+  case QVideoFrameFormat::Format_NV12:
+    format = AV_PIX_FMT_NV12;
+    break;
+  case QVideoFrameFormat::Format_P010:
+    format = AV_PIX_FMT_P010LE;
+    break;
+  default:
+    return false;
+  }
+  if (!frame.map(QVideoFrame::ReadOnly))
+    return false;
+  const uint8_t *planes[4] = {};
+  int strides[4] = {};
+  for (int i = 0; i < frame.planeCount(); ++i) {
+    planes[i] = frame.bits(i);
+    strides[i] = frame.bytesPerLine(i);
+  }
+  auto sws =
+      sws_getContext(frame.width(), frame.height(), format, width, height,
+                     AV_PIX_FMT_RGB24, SWS_BILINEAR, nullptr, nullptr, nullptr);
+  uint8_t *out[4] = {rgb};
+  int lines[4] = {stride};
+  bool ok = sws && sws_scale(sws, planes, strides, 0, frame.height(), out,
+                             lines) == height;
+  sws_freeContext(sws);
+  frame.unmap();
+  return ok;
+}
+
 static constexpr QSize previewBounds(256, 144);
 extern "C" bool jpeg_preview(int token, const uint8_t *bytes, int n) {
   QBuffer input;

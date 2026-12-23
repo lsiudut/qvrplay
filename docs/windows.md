@@ -7,6 +7,7 @@ This is an experimental, unsigned build for 64-bit Windows 10 and 11. Extract th
 - Run **Debug.cmd** to log diagnostics in `qvrplay.log`. Close the player before switching modes.
 - Run **OpenGL.cmd** for CPU decoding and OpenGL display. This also works for an initial test in Wine.
 - If the video is blank or the UI freezes, try **Software.cmd**. It disables hardware decoding and uses Qt’s software renderer for this launch.
+- For optional [YOLO detection](guide.md#local-object-detection), place the x64 ONNX Runtime DLL beside the player and choose an ONNX detection model in Settings.
 
 The tile label shows **D3D11VA** when FFmpeg delivers hardware-decoded frames and **CPU** otherwise. Windows transfers decoded frames through system memory for display. The Linux DMA-BUF path is platform-specific.
 

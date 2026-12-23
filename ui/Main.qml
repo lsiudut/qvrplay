@@ -51,14 +51,90 @@ ApplicationWindow {
     property bool hardwareAcceleration: true
     property bool softwareOnly: false
     property string snapshotDir: ""
+    property string yoloModel: ""
+    property string yoloClasses: ""
+    property int yoloConfidence: 40
     property bool snapshotBusy: false
     property var snapshotTarget: null
 
     function saveSettings() {
         send({op: "settings", host: host.text.trim(), hardware: hardwareAcceleration,
               parallel: parallelRequests, language: language, snapshot_dir: snapshotDir,
+              yolo_model: yoloModel, yolo_confidence: yoloConfidence, yolo_classes: yoloClasses,
               theme: themeName, accent: accentName, keep_streams: keepStreams,
               animations: animations, show_timestamp: showTimestamp, show_bitrate: showBitrate});
+    }
+
+    // Keep at most one sample in flight across the wall. A slow model reduces
+    // the sampling rate instead of building a queue of old video frames.
+    Timer {
+        id: detector
+        property var feeds: []
+        property int cursor: 0
+        property int job: 0
+        property var target: null
+        interval: 80
+        repeat: true
+        running: app.connected && feeds.length > 0
+        onRunningChanged: if (!running) backend.releaseDetector()
+
+        function toggle(i) {
+            feeds = feeds.includes(i) ? feeds.filter(v => v !== i) : feeds.concat(i);
+        }
+
+        function finish(e) {
+            if (job !== e.job)
+                return;
+            const tile = target;
+            job = 0;
+            target = null;
+            if (!tile || tile.sampleJob !== e.job || !tile.canDetect)
+                return;
+            if (e.error) {
+                if (e.frameError)
+                    toggle(tile.index);
+                else
+                    feeds = [];
+                app.toast(e.error);
+                return;
+            }
+            if (tile.fresh(tile.sampleStamp)) {
+                tile.boxes = e.boxes;
+                tile.boxStamp = tile.sampleStamp;
+            }
+        }
+
+        onTriggered: {
+            for (const i of feeds) {
+                const tile = tiles.itemAt(i);
+                if (tile?.boxes.length && !tile.fresh(tile.boxStamp))
+                    tile.boxes = [];
+            }
+            if (job)
+                return;
+            const now = Date.now();
+            for (let n = 0; n < feeds.length; ++n) {
+                const tile = tiles.itemAt(feeds[cursor++ % feeds.length]);
+                if (!tile?.canDetect || now < tile.nextSample)
+                    continue;
+                const stamp = backend.frameTime(tile.token);
+                if (stamp === tile.sampleStamp && (stamp > 0 || app.pausedAt))
+                    continue;
+                const id = ++app.serial;
+                if (backend.detect(tile.token, id, app.yoloModel, app.yoloClasses, app.yoloConfidence)) {
+                    target = tile;
+                    job = tile.sampleJob = id;
+                    tile.nextSample = now + 450;
+                    tile.sampleStamp = stamp;
+                    return;
+                }
+            }
+        }
+    }
+
+    onOrderChanged: {
+        if (detector.feeds.length)
+            detector.feeds = detector.feeds.filter(i => order.includes(i));
     }
 
     function snapshot(i) {
@@ -607,6 +683,8 @@ ApplicationWindow {
     }
 
     function remove(i) {
+        if (solo === i)
+            fullscreen(i);
         order = order.filter((v) => {
             return v !== i;
         });
@@ -943,6 +1021,9 @@ ApplicationWindow {
             switch (e.type) {
             case "settings":
                 snapshotDir = e.general.snapshot_dir;
+                yoloModel = e.general.yolo_model;
+                yoloClasses = e.general.yolo_classes;
+                yoloConfidence = e.general.yolo_confidence;
                 translations = e.translations;
                 language = e.general.language;
                 hardwareAcceleration = e.general.hardware;
@@ -954,6 +1035,9 @@ ApplicationWindow {
                 accentName = e.general.accent;
                 parallelRequests = e.general.parallel;
                 softwareOnly = e.softwareOnly;
+                break;
+            case "detections":
+                detector.finish(e);
                 break;
             case "settingsError":
                 if (connected)
@@ -1155,7 +1239,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Escape"
-        enabled: solo >= 0
+        enabled: solo >= 0 && !feedMenu.visible && !gridSettings.visible
         onActivated: fullscreen(solo)
     }
 
@@ -1404,6 +1488,76 @@ ApplicationWindow {
     SettingsPanel {
         id: gridSettings
         parent: app.contentItem
+    }
+
+    component FeedAction: MenuItem {
+        id: entry
+        property color tint: app.ink
+        implicitHeight: 34
+        contentItem: Txt {
+            text: entry.text
+            leftPadding: 8
+            color: entry.tint
+            opacity: entry.enabled ? 1 : 0.45
+        }
+        background: Rectangle {
+            radius: 6
+            color: entry.highlighted ? app.hoveredFill : "transparent"
+        }
+    }
+
+    Menu {
+        id: feedMenu
+        parent: app.contentItem
+        property var camera: null
+        width: 224
+        padding: 5
+        margins: 6
+        background: Rectangle { radius: 10; color: app.panel; border.color: app.line }
+
+        FeedAction {
+            text: app.t(feedMenu.camera?.detecting ? "Disable YOLO" : "Enable YOLO")
+            tint: app.accentInk
+            onTriggered: {
+                if (app.yoloModel)
+                    detector.toggle(feedMenu.camera.index);
+                else
+                    gridSettings.openDetection();
+            }
+        }
+        FeedAction {
+            text: app.t("YOLO settings…")
+            onTriggered: gridSettings.openDetection()
+        }
+        MenuSeparator { contentItem: Rectangle { implicitHeight: 1; color: app.line } }
+        FeedAction {
+            text: app.t(app.solo >= 0 ? "Exit full screen" : "Full screen")
+            onTriggered: app.fullscreen(feedMenu.camera.index)
+        }
+        FeedAction {
+            text: app.t("Save snapshot")
+            enabled: !!feedMenu.camera?.hasFrame && !app.snapshotBusy
+            onTriggered: app.snapshot(feedMenu.camera.index)
+        }
+        FeedAction {
+            text: app.t(app.pausedAt ? "Resume all" : "Pause all")
+            enabled: !!app.pausedAt || !!feedMenu.camera?.hasFrame
+            onTriggered: app.pause()
+        }
+        FeedAction {
+            text: app.t("Reset zoom")
+            enabled: feedMenu.camera?.zoom > 1
+            onTriggered: {
+                feedMenu.camera.zoom = 1;
+                feedMenu.camera.centerOn(0.5, 0.5);
+            }
+        }
+        MenuSeparator { contentItem: Rectangle { implicitHeight: 1; color: app.line } }
+        FeedAction {
+            text: app.t("Close camera")
+            tint: app.danger
+            onTriggered: app.remove(feedMenu.camera.index)
+        }
     }
 
     Item {
@@ -1756,6 +1910,29 @@ ApplicationWindow {
                     property string mode: ""
                     property bool replayBlank: false
                     readonly property bool hasFrame: !replayBlank && video.sourceRect.width > 0
+                    readonly property bool detecting: detector.feeds.includes(index)
+                    readonly property bool canDetect: detecting && watching && visible && !backgroundFeed &&
+                                                      hasFrame && token > 0 && !stepToken && !status
+                    property int sampleJob: 0
+                    property double nextSample: 0
+                    property double sampleStamp: -1
+                    property double boxStamp: -1
+                    property var boxes: []
+
+                    function fresh(stamp) {
+                        const delta = Math.abs(backend.frameTime(token) - stamp);
+                        return app.pausedAt ? delta === 0 : delta < 1500;
+                    }
+
+                    function clearDetections() {
+                        sampleJob = 0;
+                        sampleStamp = boxStamp = -1;
+                        nextSample = 0;
+                        boxes = [];
+                    }
+
+                    onCanDetectChanged: if (!canDetect) clearDetections()
+                    onTokenChanged: if (sampleJob) clearDetections()
                     property int snapshotResult: 0
                     function snapshotFeedback(saved) {
                         snapshotResult = saved ? 1 : -1;
@@ -2061,6 +2238,43 @@ ApplicationWindow {
 
                         }
 
+                        // Transform image coordinates through the same letterboxing,
+                        // pan and zoom as the video, keeping labels at screen size.
+                        Repeater {
+                            model: tile.boxes
+                            delegate: Rectangle {
+                                id: outline
+                                required property var modelData
+                                x: pictureLayer.x + (tile.picture.x + modelData.x * tile.picture.width) * tile.zoom
+                                y: pictureLayer.y + (tile.picture.y + modelData.y * tile.picture.height) * tile.zoom
+                                width: modelData.w * tile.picture.width * tile.zoom
+                                height: modelData.h * tile.picture.height * tile.zoom
+                                color: "transparent"
+                                border.color: app.accent
+                                border.width: 2
+                                visible: x + width > 0 && y + height > 0 && x < viewport.width && y < viewport.height
+
+                                Rectangle {
+                                    x: Math.max(-outline.x, Math.min(0, viewport.width - outline.x - width))
+                                    y: Math.max(-outline.y, -height + 1)
+                                    color: app.accent
+                                    width: Math.min(viewport.width, label.implicitWidth + 12)
+                                    height: 20
+                                    radius: 3
+                                    Txt {
+                                        id: label
+                                        anchors.centerIn: parent
+                                        width: Math.max(0, parent.width - 10)
+                                        elide: Text.ElideRight
+                                        color: app.accentContrast
+                                        font.pixelSize: 12
+                                        font.weight: Font.DemiBold
+                                        text: outline.modelData.label + "  " + Math.round(100 * outline.modelData.score) + "%"
+                                    }
+                                }
+                            }
+                        }
+
                     }
 
                     Caption {
@@ -2123,6 +2337,13 @@ ApplicationWindow {
                                 font.weight: Font.DemiBold
                             }
 
+                            Caption {
+                                height: 28
+                                visible: tile.detecting
+                                color: app.accentInk
+                                font.weight: Font.Bold
+                                text: tile.boxStamp < 0 ? "YOLO…" : "YOLO " + tile.boxes.length
+                            }
                             Caption {
                                 height: 28
                                 visible: !app.start && tile.health.warning
@@ -2207,6 +2428,17 @@ ApplicationWindow {
                         }
                         onCanceled: dragging = -1
                         onWheel: w => tile.zoomAt(w.angleDelta.y, w.x, w.y)
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        acceptedButtons: Qt.RightButton
+                        onWheel: wheel => wheel.accepted = false
+                        onClicked: m => {
+                            app.active = tile.index;
+                            feedMenu.camera = tile;
+                            feedMenu.popup(mapToItem(app.contentItem, m.x, m.y));
+                        }
                     }
 
                     Loader {
@@ -3511,10 +3743,18 @@ ApplicationWindow {
         property string accentChoice: "green"
         property string selectedLanguage: "en"
         property string folder: ""
+        property string modelFile: ""
+        property int confidence: 40
         readonly property bool dirty: folder !== app.snapshotDir || selectedLanguage !== app.language ||
+            modelFile !== app.yoloModel || confidence !== app.yoloConfidence || classes.text.trim() !== app.yoloClasses ||
             limit !== app.parallelRequests || hardware !== app.hardwareAcceleration ||
             animate !== app.animations || timestamp !== app.showTimestamp || bitrate !== app.showBitrate ||
             keep !== app.keepStreams || themeChoice !== app.themeName || accentChoice !== app.accentName
+
+        function openDetection() {
+            open();
+            settingsTabs.currentIndex = 2;
+        }
 
         function apply() {
             let restart = hardware !== app.hardwareAcceleration;
@@ -3528,6 +3768,15 @@ ApplicationWindow {
             app.accentName = accentChoice;
             app.language = selectedLanguage;
             app.snapshotDir = folder;
+            if (modelFile !== app.yoloModel || confidence !== app.yoloConfidence || classes.text.trim() !== app.yoloClasses) {
+                for (const i of detector.feeds)
+                    tiles.itemAt(i)?.clearDetections();
+                if (!modelFile)
+                    detector.feeds = [];
+                app.yoloModel = modelFile;
+                app.yoloClasses = classes.text.trim();
+                app.yoloConfidence = confidence;
+            }
             app.saveSettings();
             if (restart && app.connected && !app.pausedAt)
                 app.revision++;
@@ -3543,6 +3792,9 @@ ApplicationWindow {
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         onAboutToShow: {
             folder = app.snapshotDir;
+            modelFile = app.yoloModel;
+            classes.text = app.yoloClasses;
+            confidence = app.yoloConfidence;
             selectedLanguage = app.language;
             limit = app.parallelRequests;
             hardware = app.hardwareAcceleration;
@@ -3583,6 +3835,7 @@ ApplicationWindow {
                 }
                 SettingsTab { text: app.t("General") }
                 SettingsTab { text: app.t("Appearance") }
+                SettingsTab { text: "YOLO" }
             }
 
             ColumnLayout {
@@ -3876,6 +4129,106 @@ ApplicationWindow {
                         onToggled: settingsPopup.bitrate = checked
                     }
                 }
+            }
+
+            ColumnLayout {
+                visible: settingsTabs.currentIndex === 2
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                spacing: 7
+                Txt {
+                    text: app.t("Local object detection")
+                    font.weight: Font.DemiBold
+                }
+                Caption {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: app.t("Choose a trusted YOLO detection model, then right-click a feed and select Enable YOLO. Only enabled feeds are sampled.")
+                }
+                FileDialog {
+                    id: modelPicker
+                    title: app.t("Choose YOLO model")
+                    nameFilters: ["ONNX (*.onnx)"]
+                    onAccepted: settingsPopup.modelFile = backend.localPath(selectedFile)
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Txt {
+                        Layout.fillWidth: true
+                        elide: Text.ElideMiddle
+                        text: settingsPopup.modelFile || app.t("No model selected")
+                        ToolTip.visible: modelHover.hovered && truncated
+                        ToolTip.text: text.replace(/</g, "&lt;")
+                        HoverHandler { id: modelHover }
+                    }
+                    Action { text: app.t("Choose…"); onClicked: modelPicker.open() }
+                    Action {
+                        visible: !!settingsPopup.modelFile
+                        text: "×"
+                        Accessible.name: app.t("Clear model")
+                        onClicked: settingsPopup.modelFile = ""
+                    }
+                }
+                Rectangle { Layout.fillWidth: true; height: 1; color: line }
+                Txt { text: app.t("Object labels (optional)"); font.weight: Font.DemiBold }
+                TextField {
+                    id: classes
+                    Layout.fillWidth: true
+                    implicitHeight: 34
+                    padding: 8
+                    maximumLength: 1024
+                    color: app.ink
+                    placeholderTextColor: app.muted
+                    placeholderText: app.t("All labels, or e.g. person, car, dog")
+                    Accessible.name: app.t("Object labels (optional)")
+                    background: Rectangle {
+                        color: app.field
+                        radius: 7
+                        border.color: classes.activeFocus ? app.accentInk : app.line
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Txt {
+                        text: app.t("Minimum confidence")
+                        font.weight: Font.DemiBold
+                        Layout.fillWidth: true
+                    }
+                    Txt { color: accentInk; text: settingsPopup.confidence + "%" }
+                }
+                Slider {
+                    id: threshold
+                    Layout.fillWidth: true
+                    from: 5
+                    to: 95
+                    stepSize: 5
+                    value: settingsPopup.confidence
+                    Accessible.name: app.t("Minimum confidence")
+                    onMoved: settingsPopup.confidence = Math.round(value)
+                    background: Rectangle {
+                        x: threshold.leftPadding
+                        y: (threshold.height - height) / 2
+                        width: threshold.availableWidth
+                        height: 5
+                        radius: 3
+                        color: app.line
+                        Rectangle { width: parent.width * threshold.visualPosition; height: 5; radius: 3; color: app.accentInk }
+                    }
+                    handle: Rectangle {
+                        width: 18
+                        height: 18
+                        radius: 9
+                        color: app.accentInk
+                        x: threshold.leftPadding + (threshold.availableWidth - width) * threshold.visualPosition
+                        y: (threshold.height - height) / 2
+                    }
+                }
+                Caption {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: app.t("Requires ONNX Runtime 1.20+ and a .onnx model such as YOLO11n. Detection runs locally on the CPU. Hardware video decoding stays enabled if available.")
+                }
+                Item { Layout.fillHeight: true }
             }
 
             RowLayout {

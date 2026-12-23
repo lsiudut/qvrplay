@@ -48,6 +48,9 @@ pub enum Accent {
 #[serde(default)]
 pub struct General {
     pub snapshot_dir: String,
+    pub yolo_model: String,
+    pub yolo_classes: String,
+    pub yolo_confidence: u8,
     pub language: Language,
     pub theme: Theme,
     pub accent: Accent,
@@ -63,6 +66,9 @@ impl Default for General {
     fn default() -> Self {
         Self {
             snapshot_dir: String::new(),
+            yolo_model: String::new(),
+            yolo_classes: String::new(),
+            yolo_confidence: 40,
             language: Language::En,
             theme: Theme::Dark,
             accent: Accent::Green,
@@ -86,6 +92,7 @@ impl General {
 
     pub fn apply(&mut self) {
         self.parallel = self.parallel.clamp(1, 16);
+        self.yolo_confidence = self.yolo_confidence.clamp(5, 95);
         HARDWARE.store(self.hardware, Ordering::Relaxed);
     }
 
@@ -175,11 +182,16 @@ mod tests {
         assert!(General::load(dir).show_timestamp);
         assert!(!General::load(dir).show_bitrate);
         assert!(General::load(dir).snapshot_dir.is_empty());
+        assert!(General::load(dir).yolo_model.is_empty());
+        assert_eq!(General::load(dir).yolo_confidence, 40);
         write_json(
             dir,
             "settings.json",
             &General {
                 snapshot_dir: "Zdjęcia".into(),
+                yolo_model: "Zwierzęta.onnx".into(),
+                yolo_classes: "dog, cat".into(),
+                yolo_confidence: 60,
                 language: Language::Pl,
                 theme: Theme::Light,
                 accent: Accent::Violet,
@@ -203,5 +215,8 @@ mod tests {
         assert!(!loaded.show_timestamp);
         assert!(loaded.show_bitrate);
         assert_eq!(loaded.snapshot_dir, "Zdjęcia");
+        assert_eq!(loaded.yolo_model, "Zwierzęta.onnx");
+        assert_eq!(loaded.yolo_classes, "dog, cat");
+        assert_eq!(loaded.yolo_confidence, 60);
     }
 }
