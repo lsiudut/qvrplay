@@ -1,0 +1,56 @@
+# Local PKGBUILD. Run makepkg from packaging/ inside a QVR Play checkout.
+# Only source files from the current Git commit are used.
+_repo=$(git rev-parse --show-toplevel)
+pkgname=qvrplay
+pkgver=$(python3 "$_repo/tools/version.py" --committed --field arch)
+pkgrel=1
+pkgdesc='Independent desktop viewer for QNAP QVR Pro live video and recordings'
+arch=('x86_64')
+url='https://github.com/lsiudut/qvrplay'
+license=('MIT')
+depends=('gcc-libs' 'glibc' 'qt6-base>=6.8' 'qt6-declarative' 'qt6-multimedia'
+         'qt6-multimedia-ffmpeg' 'ffmpeg' 'libavcodec.so' 'libavformat.so'
+         'libavutil.so' 'libswscale.so')
+makedepends=('cargo' 'git' 'pkgconf' 'python')
+optdepends=('libva-nvidia-driver: expose NVIDIA NVDEC through VA-API'
+            'vdpauinfo: check VDPAU driver and codec support'
+            'uv: export YOLO models at custom resolutions'
+            'onnxruntime-cpu: optional local YOLO detection')
+options=('!lto' '!debug')
+
+prepare() {
+    cd "$srcdir"
+    git -C "$_repo" archive --prefix=qvrplay/ HEAD -- \
+        Cargo.toml Cargo.lock build.rs LICENSE assets src ui docs tests \
+        ci/appimage/{notices.py,qvrplay.desktop,qvrplay.svg} | bsdtar -xf -
+    cd qvrplay
+    cargo fetch --locked --target "$CARCH-unknown-linux-gnu"
+}
+
+_rustflags() {
+    QVRPLAY_VERSION=$(python3 "$_repo/tools/version.py" --committed)
+    export QVRPLAY_VERSION
+    export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$srcdir=/usr/src/qvrplay"
+}
+
+build() {
+    cd "$srcdir/qvrplay"
+    _rustflags
+    cargo build --frozen --release
+    python3 ci/appimage/notices.py third-party.txt
+}
+
+check() {
+    cd "$srcdir/qvrplay"
+    _rustflags
+    cargo test --frozen --release
+}
+
+package() {
+    cd "$srcdir/qvrplay"
+    install -Dm755 target/release/qvrplay "$pkgdir/usr/bin/qvrplay"
+    install -Dm644 ci/appimage/qvrplay.desktop "$pkgdir/usr/share/applications/qvrplay.desktop"
+    install -Dm644 ci/appimage/qvrplay.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/qvrplay.svg"
+    install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" docs/{guide.md,detection.png,windows.md}
+    install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE third-party.txt
+}
