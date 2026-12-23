@@ -1,4 +1,10 @@
 {
+    "Connected": "Połączono",
+    "Inactive": "Nieaktywna",
+    "Disabled": "Wyłączona",
+    "Unknown": "Stan nieznany",
+    "Unstable · %1/h": "Niestabilna · %1/h",
+    "%1 reconnects in the last hour": "Ponowne połączenia w ostatniej godzinie: %1",
     "Settings": "Ustawienia",
     "Snapshot folder": "Folder zdjęć",
     "Choose snapshot folder": "Wybierz folder zdjęć",

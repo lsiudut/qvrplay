@@ -195,22 +195,23 @@ extern "C" fn request(s: *const c_char) {
                 emit(json!({"type":"export","token":token,"status":status,"error":error}));
             });
         }
-        "alerts" | "alarm" | "thumbnail" => {
+        "health" | "alerts" | "alarm" | "thumbnail" => {
             let Some(q) = state.q.clone() else { return };
             let cancel = Cancel::default();
-            if m["op"] == "thumbnail" {
+            if m["op"] == "thumbnail" || m["op"] == "health" {
                 state.jobs.insert(token, cancel.clone());
             }
             thread::spawn(move || {
                 let kind = m["op"].as_str().unwrap();
                 let result = match kind {
+                    "health" => q.health(&m, &cancel),
                     "thumbnail" => q
                         .thumbnail(token as i32, &m, &cancel)
                         .map(|_| json!({"ready":true})),
                     "alarm" => q.alarm(&m),
                     _ => q.alerts(&m),
                 };
-                if kind == "thumbnail" {
+                if matches!(kind, "thumbnail" | "health") {
                     STATE.lock().unwrap().jobs.remove(&token);
                 }
                 let mut event = result.unwrap_or_else(|e| json!({"error":e.to_string()}));

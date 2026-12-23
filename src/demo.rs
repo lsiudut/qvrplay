@@ -66,7 +66,7 @@ pub fn response(r: RequestBuilder) -> Result<Response> {
     let data = match u.path() {
         "/cgi-bin/authLogin.cgi" => b"<authPassed>1</authPassed><authSid>demo</authSid>".to_vec(),
         "/qvrpro/camera/list" => {
-            let cams:Vec<_>=["North gate","Workshop","Loading bay","Courtyard"].into_iter().enumerate().map(|(i,name)|json!({"name":name,"guid":format!("demo{i}"),"video_resolution_setting":"480x270","frame_rate_setting":"10"})).collect();
+            let cams:Vec<_>=["North gate","Workshop","Loading bay","Courtyard"].into_iter().enumerate().map(|(i,name)|json!({"name":name,"guid":format!("demo{i}"),"status":"NVR_CAM_CONNECTED","video_resolution_setting":"480x270","frame_rate_setting":"10"})).collect();
             json!({"datas":cams}).to_string().into_bytes()
         }
         "/qvrpro/logs/logs" => {

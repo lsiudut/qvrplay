@@ -13,6 +13,7 @@ ApplicationWindow {
     readonly property color panel: "#141b25"
     readonly property color accent: "#56e0c3"
     readonly property color line: "#293443"
+    readonly property color danger: "#ff9390"
     readonly property color alarm: "#ffa95a"
     property bool connected: false
     property bool busy: false
@@ -161,6 +162,49 @@ ApplicationWindow {
     property string notice: ""
     property int dragging: -1
     property point pointer
+
+    property int healthToken: 0
+    property double healthUntil: 0
+
+    function pollHealth(initial = false) {
+        if (healthToken || !connected)
+            return;
+        const end = Date.now();
+        const request = {op: "health", initial: initial, token: ++serial};
+        healthToken = request.token;
+        if (!historyError && end - healthUntil >= 60000) {
+            request.begin = Math.max(end - 3600000, healthUntil - 30000);
+            request.end = end;
+        }
+        send(request);
+    }
+
+    Timer {
+        running: connected
+        interval: 15000
+        repeat: true
+        onTriggered: pollHealth()
+    }
+
+    function updateHealth(e) {
+        if (!connected || e.token !== healthToken)
+            return;
+        healthToken = 0;
+        if (e.until)
+            healthUntil = e.until;
+        const events = new Map();
+        for (const row of e.events || []) {
+            if (!events.has(row.id))
+                events.set(row.id, []);
+            events.get(row.id).push(row);
+        }
+        for (let i = 0; i < tiles.count; ++i) {
+            const tile = tiles.itemAt(i);
+            const id = tile.modelData.id;
+            tile.health.update(e.states ? (e.states[id] || "Unknown") : tile.health.stateName,
+                               events.get(id) || [], Date.now());
+        }
+    }
 
     function resetAlerts() {
         historyRows = [];
@@ -890,6 +934,8 @@ ApplicationWindow {
                 backend.showGrid(app, loginWindow);
                 connected = true;
                 resetAlerts();
+                healthUntil = 0;
+                pollHealth(true);
                 send({
                     "op": "index",
                     "token": sessionToken
@@ -903,14 +949,16 @@ ApplicationWindow {
                 busy = false;
                 failure = e.error;
                 break;
+            case "health":
+                updateHealth(e);
+                break;
             case "tile":
                 if (pausedAt)
                     break;
                 for (let i = 0; i < tiles.count; i++) {
                     let item = tiles.itemAt(i);
                     if (item && item.token === e.token) {
-                        item.status = e.error || "";
-                        item.mode = e.label || "";
+                        item.streamEvent(e);
                     }
                 }
                 break;
@@ -1402,6 +1450,7 @@ ApplicationWindow {
                         });
                         downloads = [];
                         drawer = "";
+                        healthToken = 0;
                         cameras = [];
                         backend.hideGrid();
                         connected = false;
@@ -1440,6 +1489,7 @@ ApplicationWindow {
                 }
 
                 ListView {
+                    id: cameraList
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
@@ -1450,6 +1500,8 @@ ApplicationWindow {
                         required property int index
                         required property var modelData
                         property bool selected: order.includes(index)
+                        readonly property var health: tiles.count > index ? tiles.itemAt(index)?.health : null
+                        readonly property string info: modelData.resolution || app.t("Channel %1").arg(index + 1)
 
                         width: ListView.view.width
                         height: 57
@@ -1462,7 +1514,8 @@ ApplicationWindow {
                             width: 8
                             height: 8
                             radius: 4
-                            color: selected ? accent : "#506075"
+                            color: health?.warning ? health.tint : health?.stateName === "Connected" ? accent : muted
+                            opacity: health?.stateName === "Unknown" ? 0.55 : 1
                         }
 
                         Txt {
@@ -1477,7 +1530,10 @@ ApplicationWindow {
                         Caption {
                             x: 26
                             y: 31
-                            text: modelData.resolution || app.t("Channel %1").arg(index + 1)
+                            width: parent.width - 53
+                            elide: Text.ElideRight
+                            text: health?.warning ? health.label : info
+                            color: health?.warning ? health.tint : muted
                         }
 
                         Txt {
@@ -1500,7 +1556,8 @@ ApplicationWindow {
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
                             ToolTip.visible: containsMouse && !pressed
                             ToolTip.delay: 800
-                            ToolTip.text: app.t("Right-click to copy camera GUID")
+                            ToolTip.text: (health ? app.t(health.stateName) + "  ·  " + app.t("%1 reconnects in the last hour").arg(health.count) + "\n" : "") +
+                                          app.t("Right-click to copy camera GUID")
                             onPressed: (m) => {
                                 origin = Qt.point(m.x, m.y);
                             }
@@ -1627,6 +1684,15 @@ ApplicationWindow {
                     property bool watching: connected && order.includes(index) && (solo < 0 || solo === index)
                     property int token: 0
                     property int stepToken: 0
+                    readonly property CameraHealth health: CameraHealth {
+                        stateName: tile.modelData.connection || "Unknown"
+                        onRestored: {
+                            if (tile.watching && !app.start && tile.status && tile.status !== "Connecting…")
+                                tile.refresh();
+                        }
+                    }
+                    property bool liveSession: false
+                    property bool recovering: false
                     property string mode: ""
                     readonly property bool hasFrame: video.sourceRect.width > 0
                     property string status: ""
@@ -1710,7 +1776,35 @@ ApplicationWindow {
                         return stepToken;
                     }
 
+                    function streamEvent(e) {
+                        if (liveSession && !app.start) {
+                            if (e.error && (mode || recovering)) {
+                                recovering = true;
+                                retry.restart();
+                            } else if (e.label && recovering) {
+                                retry.stop();
+                                health.streamRecovered(Date.now());
+                                recovering = false;
+                                retry.interval = 3000;
+                            }
+                        }
+                        status = e.error || "";
+                        mode = e.label || "";
+                    }
+
+                    Timer {
+                        id: retry
+                        interval: 3000
+                        onTriggered: {
+                            if (tile.watching && !app.start && tile.recovering) {
+                                interval = Math.min(60000, interval * 2);
+                                tile.refresh();
+                            }
+                        }
+                    }
+
                     function stop() {
+                        retry.stop();
                         endPrefetch.stop();
                         cancelStep();
                         if (token) {
@@ -1725,6 +1819,7 @@ ApplicationWindow {
 
                     function refresh(seamless = false) {
                         restart.stop();
+                        retry.stop();
                         if (pausedAt && watching) {
                             if (!stepToken)
                                 requestFrame(pausedAt, 0);
@@ -1744,6 +1839,9 @@ ApplicationWindow {
                             backend.attach(token, video.videoSink);
                             status = "Connecting…";
                         }
+                        liveSession = !app.start;
+                        if (!liveSession)
+                            recovering = false;
                         mode = "";
                         send({
                             "op": "watch",
@@ -1768,8 +1866,10 @@ ApplicationWindow {
                     onWatchingChanged: {
                         if (watching)
                             restart.restart();
-                        else
+                        else {
+                            recovering = false;
                             stop();
+                        }
                     }
                     onSubChanged: {
                         if (watching && !start)
@@ -1882,6 +1982,13 @@ ApplicationWindow {
                                 text: tile.modelData.name
                                 font.pixelSize: 13
                                 font.weight: Font.DemiBold
+                            }
+
+                            Caption {
+                                height: 28
+                                visible: !app.start && tile.health.warning
+                                text: tile.health.label
+                                color: tile.health.tint
                             }
 
                             Caption {
@@ -3034,6 +3141,68 @@ ApplicationWindow {
 
         }
 
+    }
+
+    component CameraHealth: QtObject {
+        property string stateName: "Unknown"
+        property double connectingSince: 0
+        property bool hadConnection: false
+        property bool interrupted: false
+        property var reported: []
+        property var sampled: []
+        property var player: []
+        // These observations often describe the same outage. Never add
+        // recorder events, polling transitions and client retries together.
+        readonly property int count: Math.max(reported.length, sampled.length, player.length)
+        readonly property bool unstable: count > 3
+        readonly property bool inactive: stateName === "Inactive" || stateName === "Disabled" ||
+            (stateName === "Connecting" && connectingSince > 0 && app.now - connectingSince >= 30000)
+        readonly property bool warning: inactive || unstable || stateName === "Connecting"
+        readonly property string label: inactive ? app.t(stateName === "Disabled" ? "Disabled" : "Inactive") :
+            unstable ? app.t("Unstable · %1/h").arg(count) : app.t("Connecting…")
+        readonly property color tint: inactive ? danger : alarm
+        signal restored()
+        Component.onCompleted: {
+            hadConnection = stateName === "Connected";
+            interrupted = stateName === "Inactive" || stateName === "Connecting" || stateName === "Disabled";
+            if (stateName === "Connecting")
+                connectingSince = Date.now();
+        }
+
+        function streamRecovered(t) {
+            player = player.filter(v => v > t - 3600000).concat(t);
+        }
+
+        function update(next, events, t) {
+            const cutoff = t - 3600000;
+            const logs = new Map();
+            for (const row of reported.concat(events)) {
+                if (row.stamp > cutoff && row.stamp <= t)
+                    logs.set(row.key, row);
+            }
+            reported = Array.from(logs.values());
+            sampled = sampled.filter(v => v > cutoff);
+            player = player.filter(v => v > cutoff);
+            if (next === "Connecting" && !connectingSince)
+                connectingSince = t;
+            if (next !== "Connecting")
+                connectingSince = 0;
+            stateName = next;
+            if (next === "Connected") {
+                if (interrupted) {
+                    if (hadConnection)
+                        sampled = sampled.concat(t);
+                    restored();
+                }
+                hadConnection = true;
+                interrupted = false;
+            } else if (next === "Inactive" || next === "Connecting") {
+                interrupted = true;
+            } else if (next === "Disabled") {
+                hadConnection = false;
+                interrupted = true;
+            }
+        }
     }
 
     component FrameButton: Action {

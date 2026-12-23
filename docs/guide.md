@@ -36,6 +36,12 @@ Choose **Settings → General** on the login screen or in the camera window. **A
 
 **Parallel requests** sets the recorder connection’s HTTP concurrency limit from 1 to 16, with a default of 4. Changes take effect immediately. In-flight requests can finish. Choosing a recent recorder restores its saved limit. If the recorder frequently returns HTTP 503, try 2. Playback session cleanup has first priority, followed by playback and exports, then background work. Live and replay streams release their slots after startup, so the limit does not restrict the number of tiles. HTTP 429 and 503 pause the pool. Foreground GETs retry up to twice with backoff. The debug log records slot usage, queue waits and cooldowns.
 
+## Camera health
+
+The camera list shows connection status independently of recording and playback. Hover over a camera for its status and reconnect count. QVR Play checks the recorder every 15 seconds. A camera that stays in the connecting state for 30 seconds is marked **Inactive**. A failed check gives an unknown status. Past recordings remain accessible.
+
+**Unstable** appears after four recoveries in a rolling hour. The player checks recent surveillance logs at login and about once a minute when permitted. On busy recorders it reads at most three pages of 500 events per check. It also tracks observed camera recoveries and retries live streams that drop during viewing. To avoid counting the same outage twice, it uses the highest count from these sources. Without log access, brief interruptions between polls can go undetected. Intentional view changes and failed retries do not count as recoveries.
+
 ## Viewer accounts and diagnostics
 
 The camera discovery API can return HTTP 403 even when a user may watch specific cameras. [Home Assistant documents](https://www.home-assistant.io/integrations/qvr_pro/) a separate Surveillance Management privilege. To use a viewer account without changing privileges, put a private `qvrplay-cameras.json` in the working directory or point `QVRPLAY_CAMERAS` at a file. The file is matched against the HTTPS origin and exact username. Each camera still needs the recorder’s authorization. Only include GUIDs for channels granted to that user. The example uses placeholders.

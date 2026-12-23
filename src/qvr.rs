@@ -14,6 +14,7 @@ use std::{
 
 mod alerts;
 mod calendar;
+mod health;
 mod pool;
 mod timeline;
 use pool::{Pool, Priority, Requests};
@@ -22,6 +23,7 @@ use std::sync::atomic::AtomicBool;
 pub struct Qvr {
     pool: Pool,
     channels: Vec<String>,
+    poll_cameras: bool,
     snapshot_denied: std::sync::atomic::AtomicBool,
     http: Client,
     origin: Url,
@@ -207,6 +209,7 @@ impl Qvr {
             sid,
             insecure,
             channels: vec![],
+            poll_cameras: false,
             snapshot_denied: Default::default(),
         };
         let list = match local_list(&q.origin, user)? {
@@ -214,10 +217,12 @@ impl Qvr {
                 trace!("using scoped local camera list");
                 list
             }
-            None => q.pool.requests(Priority::Playback, None).object(
-                "Camera list",
-                q.get("camera/list")?.query(&[("ver", "1.1.0")]),
-            )?,
+            None => {
+                q.poll_cameras = true;
+                q.pool
+                    .requests(Priority::Playback, None)
+                    .object("Camera list", q.camera_list()?)?
+            }
         };
         let mut cams = vec![];
         for c in list["datas"]
@@ -246,7 +251,7 @@ impl Qvr {
                     .filter(|v| !v.is_empty())
                     .map(|v| v.len() as u64)
             });
-            cams.push(json!({"id":id,"streams":streams,"name":c["name"].as_str().unwrap_or(id),"fps":fps,"resolution":c["video_resolution_setting"].as_str().unwrap_or("")}));
+            cams.push(json!({"id":id,"connection":health::connection(c),"streams":streams,"name":c["name"].as_str().unwrap_or(id),"fps":fps,"resolution":c["video_resolution_setting"].as_str().unwrap_or("")}));
         }
         ensure!(!cams.is_empty(), "No accessible QVR Pro cameras");
         q.channels = cams
@@ -254,6 +259,9 @@ impl Qvr {
             .filter_map(|c| c["id"].as_str().map(str::to_owned))
             .collect();
         Ok((q, cams))
+    }
+    fn camera_list(&self) -> Result<RequestBuilder> {
+        Ok(self.get("camera/list")?.query(&[("ver", "1.1.0")]))
     }
     fn get(&self, path: &str) -> Result<RequestBuilder> {
         Ok(self
@@ -845,6 +853,7 @@ mod tests {
             sid: "demo".into(),
             insecure: false,
             channels: vec![],
+            poll_cameras: false,
             snapshot_denied: Default::default(),
         };
         let base = q.origin.join("/feed/index.m3u8").unwrap();

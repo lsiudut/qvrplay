@@ -24,6 +24,7 @@ fn page(v: &Value, channels: &[String], offset: i64, begin: i64, end: i64) -> Re
         if !(begin..=end).contains(&stamp) || number(&row["log_type"]).is_some_and(|t|t!=3) {return None}
         let detail:String=row["content"].as_str().unwrap_or("Surveillance event").chars().take(400).collect();
         Some(json!({"event":true,"id":camera,"start":stamp,"end":stamp+5000,"detail":detail,
+            "reconnected":number(&row["event_id"]) == Some(0x20050004),
             "key":format!("{}:{}:{}",camera,stamp,row["log_id"]), "level":number(&row["level"]).unwrap_or(0)}))
     }).collect();
     let next = offset + rows.len() as i64;
@@ -37,7 +38,7 @@ impl Qvr {
         let begin = m["begin"].as_i64().context("Missing day")?;
         let end = m["end"].as_i64().context("Missing end")?;
         let offset = m["offset"].as_i64().unwrap_or_default();
-        self.log_page(&self.channels, begin, end, offset, None)
+        self.log_page(&self.channels, begin, end, offset, 50, None)
     }
 
     fn log_page(
@@ -46,6 +47,7 @@ impl Qvr {
         begin: i64,
         end: i64,
         offset: i64,
+        limit: usize,
         cancel: Option<&AtomicBool>,
     ) -> Result<Value> {
         let data = self.pool.requests(Priority::Background, cancel).object(
@@ -58,10 +60,35 @@ impl Qvr {
                 ("start_time", &begin.to_string()),
                 ("end_time", &end.to_string()),
                 ("start", &offset.to_string()),
-                ("max_results", "50"),
+                ("max_results", &limit.to_string()),
             ]),
         )?;
         page(&data, ids, offset, begin, end)
+    }
+
+    // Read recent recoveries even when the viewer is browsing an older day.
+    // Bound the initial backfill on recorders with heavy motion traffic.
+    pub(super) fn reconnections(
+        &self,
+        begin: i64,
+        end: i64,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<Value>> {
+        let mut offset = 0;
+        let mut events = Vec::new();
+        for _ in 0..3 {
+            let page = self.log_page(&self.channels, begin, end, offset, 500, Some(cancel))?;
+            for row in page["entries"].as_array().context("Missing log entries")? {
+                if row["reconnected"] == true {
+                    events.push(json!({"id":row["id"], "stamp":row["start"], "key":row["key"]}));
+                }
+            }
+            if page["more"] != true {
+                break;
+            }
+            offset = page["next"].as_i64().context("Missing log offset")?;
+        }
+        Ok(events)
     }
 
     // Dates are newest first. A descending page can cover many days.
@@ -76,7 +103,7 @@ impl Qvr {
         let mut found = vec![];
         let mut offset = 0;
         while let (Some(&(_, end)), Some(&(begin, _))) = (days.first(), days.last()) {
-            let page = self.log_page(ids, begin, end - 1, offset, Some(cancel))?;
+            let page = self.log_page(ids, begin, end - 1, offset, 50, Some(cancel))?;
             let mut consumed = 0;
             for row in page["entries"].as_array().context("Missing log entries")? {
                 let Some(t) = row["start"].as_i64() else {
@@ -180,13 +207,14 @@ mod tests {
     #[test]
     fn only_listed_camera_events_in_range() {
         let data = json!({"code":200,"totalItems":8,"items":[
-            {"global_channel_id":"A","UTC_time_s":"123","content":"Motion detected","log_id":2,"log_type":3},
+            {"global_channel_id":"A","UTC_time_s":"123","event_id":537198596,"log_id":2,"log_type":3},
             {"global_channel_id":"b","UTC_time":125},{"global_channel_id":"a","UTC_time":4},
             {"global_channel_id":"a","UTC_time":126,"log_type":1}
         ]});
         let p = page(&data, &["a".into()], 2, 110, 130).unwrap();
         assert_eq!(p["entries"].as_array().unwrap().len(), 1);
         assert_eq!(p["entries"][0]["id"], "a");
+        assert_eq!(p["entries"][0]["reconnected"], true);
         assert_eq!(p["more"], true);
         assert_eq!(p["next"], 6);
         assert!(page(&json!({"code":2483159049u32}), &[], 0, 1, 2).is_err());

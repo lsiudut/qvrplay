@@ -65,6 +65,37 @@
             pointerEvents.mouseClick(button, button.width / 2, button.height / 2, Qt.LeftButton, Qt.NoModifier, 1);
         }
 
+        function checkHealth() {
+            const h = tiles.itemAt(0).health;
+            check(cameraList.itemAtIndex(0).health === h && h.stateName === "Connected", "Initial camera status");
+            const t = Date.now();
+            h.update("Unknown", [], t);
+            h.update("Connected", [], t);
+            check(!h.count && !h.warning, "Missing status isn't a dropout");
+            for (let i = 0; i < 3; i++) {
+                h.update("Inactive", [], t);
+                check(h.inactive, "Inactive camera");
+                h.update("Connecting", [], t);
+                h.update("Connected", [], t);
+            }
+            check(h.count === 3 && !h.unstable, "No warning at three reconnects");
+            const events = [1,2,3,4].map(k => ({key:k, stamp:t-k}));
+            h.update("Connected", events, t);
+            h.update("Connected", events, t);
+            check(h.unstable && h.count === 4, "Overlapping log pages and polls count once");
+            h.update("Connected", [], t + 3600000);
+            check(!h.count && !h.warning, "Expire old recoveries");
+            const tile = tiles.itemAt(0);
+            const label = tile.mode;
+            for (let i = 0; i < 4; i++) {
+                tile.streamEvent({error: "Disconnected"});
+                tile.streamEvent({error: "Retry failed"});
+                tile.streamEvent({label: label});
+            }
+            check(h.count === 4 && h.unstable, "Count recovered live feeds, not retry attempts");
+            h.update("Connected", [], t + 3601000);
+        }
+
         function checkTimelineTail() {
             const demoIndex = indexEntries;
             indexEntries = []; // Isolate recorder metadata from the synthetic daily index.
@@ -199,6 +230,7 @@
                 });
             }
             if (stage === 0) {
+                checkHealth();
                 check(snapshotDir === dir, "Snapshot directory setting");
                 pointerEvents.keyClick(Qt.Key_S, Qt.NoModifier, 1);
                 check(snapshotBusy, "Capture live frame");
