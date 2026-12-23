@@ -26,7 +26,7 @@ pub(super) fn connection(camera: &Value) -> &'static str {
 impl Qvr {
     pub fn health(&self, m: &Value, cancel: &AtomicBool) -> Result<Value> {
         let mut result = json!({});
-        if self.poll_cameras && m["initial"] != true {
+        if self.camera_source == CameraSource::Management && m["initial"] != true {
             let statuses = self
                 .pool
                 .requests(Priority::Background, Some(cancel))
@@ -46,6 +46,7 @@ impl Qvr {
             result["states"] = Value::Object(updates);
         }
         if let (Some(begin), Some(end)) = (m["begin"].as_i64(), m["end"].as_i64())
+            && !self.channels.is_empty()
             && self.preview_delay().is_zero()
         {
             match self.reconnections(begin, end, cancel) {

@@ -5,6 +5,15 @@ fn number(v: &Value) -> Option<i64> {
     v.as_i64().or_else(|| v.as_str()?.parse().ok())
 }
 
+// Some firmware sends permission errors in JSON with HTTP 200.
+fn denied_code(value: &Value) -> bool {
+    let code = number(value).map(|n| n as u32).or_else(|| {
+        let hex = value.as_str()?.strip_prefix("0x")?;
+        u32::from_str_radix(hex, 16).ok()
+    });
+    matches!(code, Some(403 | 0x94020009 | 0xb1000002))
+}
+
 // QVR Pro 2.7 calls the collection "items", SDK 1.2 calls it "item".
 fn page(v: &Value, channels: &[String], offset: i64, begin: i64, end: i64) -> Result<Value> {
     let code = number(&v["code"]);
@@ -17,16 +26,33 @@ fn page(v: &Value, channels: &[String], offset: i64, begin: i64, end: i64) -> Re
         .as_array()
         .or_else(|| v["item"].as_array())
         .context("No surveillance log list")?;
-    let entries:Vec<_>=rows.iter().filter_map(|row|{
-        let id=row["global_channel_id"].as_str()?;
-        let camera=channels.iter().find(|c|c.eq_ignore_ascii_case(id))?;
-        let stamp=number(&row["UTC_time"]).or_else(||number(&row["UTC_time_s"]))?;
-        if !(begin..=end).contains(&stamp) || number(&row["log_type"]).is_some_and(|t|t!=3) {return None}
-        let detail:String=row["content"].as_str().unwrap_or("Surveillance event").chars().take(400).collect();
-        Some(json!({"event":true,"id":camera,"start":stamp,"end":stamp+5000,"detail":detail,
-            "reconnected":number(&row["event_id"]) == Some(0x20050004),
-            "key":format!("{}:{}:{}",camera,stamp,row["log_id"]), "level":number(&row["level"]).unwrap_or(0)}))
-    }).collect();
+    let mut entries = Vec::new();
+    for row in rows {
+        let Some(stamp) = number(&row["UTC_time"]).or_else(|| number(&row["UTC_time_s"])) else {
+            continue;
+        };
+        if !(begin..=end).contains(&stamp) || number(&row["log_type"]).is_some_and(|t| t != 3) {
+            continue;
+        }
+        let id = row["global_channel_id"].as_str().unwrap_or_default();
+        let camera = channels.iter().find(|c| c.eq_ignore_ascii_case(id));
+        if !channels.is_empty() && camera.is_none() {
+            continue;
+        }
+        // Without discovery, authorized log entries are read-only. Never
+        // promote an identifier found in a log into a playable channel.
+        let detail: String = row["content"]
+            .as_str()
+            .unwrap_or("Surveillance event")
+            .chars()
+            .take(400)
+            .collect();
+        let source = row["source_name"].as_str().unwrap_or_default();
+        let label = camera.map_or(source, String::as_str);
+        entries.push(json!({"event":true, "id":camera, "start":stamp, "end":stamp+5000, "detail":detail,
+            "source":source, "reconnected":number(&row["event_id"]) == Some(0x20050004),
+            "key":format!("{label}:{stamp}:{}",row["log_id"]), "level":number(&row["level"]).unwrap_or(0)}));
+    }
     let next = offset + rows.len() as i64;
     let more = !rows.is_empty() && number(&v["totalItems"]).is_some_and(|total| next < total);
     trace!("Surveillance logs matched={} more={more}", entries.len());
@@ -50,19 +76,41 @@ impl Qvr {
         limit: usize,
         cancel: Option<&AtomicBool>,
     ) -> Result<Value> {
-        let data = self.pool.requests(Priority::Background, cancel).object(
-            "Surveillance logs",
-            self.get("logs/logs")?.query(&[
-                ("log_type", "3"),
-                ("global_channel_id", &ids.join(",")),
-                ("sort_field", "time"),
-                ("dir", "DESC"),
-                ("start_time", &begin.to_string()),
-                ("end_time", &end.to_string()),
-                ("start", &offset.to_string()),
-                ("max_results", &limit.to_string()),
-            ]),
-        )?;
+        const DENIED: &str = "Surveillance logs are unavailable for this account.";
+        ensure!(!self.logs_denied.load(Ordering::Relaxed), DENIED);
+        let mut request = self.get("logs/logs")?.query(&[
+            ("log_type", "3"),
+            ("sort_field", "time"),
+            ("dir", "DESC"),
+            ("start_time", &begin.to_string()),
+            ("end_time", &end.to_string()),
+            ("start", &offset.to_string()),
+            ("max_results", &limit.to_string()),
+        ]);
+        if ids.is_empty() {
+            ensure!(
+                self.camera_source == CameraSource::Unavailable,
+                "No accessible QVR Pro cameras"
+            );
+        } else {
+            request = request.query(&[("global_channel_id", ids.join(","))]);
+        }
+        let result = self
+            .pool
+            .requests(Priority::Background, cancel)
+            .object("Surveillance logs", request);
+        let denied = match &result {
+            Ok(v) => denied_code(&v["code"]) || denied_code(&v["error_code"]),
+            Err(e) => {
+                e.downcast_ref::<reqwest::StatusCode>() == Some(&reqwest::StatusCode::FORBIDDEN)
+            }
+        };
+        if denied {
+            trace!("Surveillance logs denied for this session");
+            self.logs_denied.store(true, Ordering::Relaxed);
+            bail!(DENIED);
+        }
+        let data = result?;
         page(&data, ids, offset, begin, end)
     }
 
@@ -103,7 +151,11 @@ impl Qvr {
         let mut found = vec![];
         let mut offset = 0;
         while let (Some(&(_, end)), Some(&(begin, _))) = (days.first(), days.last()) {
-            let page = self.log_page(ids, begin, end - 1, offset, 50, Some(cancel))?;
+            // An optional log lookup cannot invalidate a recording day.
+            let page = match self.log_page(ids, begin, end - 1, offset, 50, Some(cancel)) {
+                Err(_) if self.logs_denied.load(Ordering::Relaxed) => break,
+                result => result?,
+            };
             let mut consumed = 0;
             for row in page["entries"].as_array().context("Missing log entries")? {
                 let Some(t) = row["start"].as_i64() else {
@@ -204,6 +256,21 @@ impl Qvr {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn permission_errors_are_distinct_from_temporary_failures() {
+        for code in [
+            json!(403),
+            json!("2483159049"),
+            json!("0xB1000002"),
+            json!(0x94020009u32 as i32),
+        ] {
+            assert!(denied_code(&code));
+        }
+        for code in [json!(503), json!(200), Value::Null] {
+            assert!(!denied_code(&code));
+        }
+    }
+
     #[test]
     fn only_listed_camera_events_in_range() {
         let data = json!({"code":200,"totalItems":8,"items":[

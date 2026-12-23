@@ -120,6 +120,7 @@ extern "C" fn request(s: *const c_char) {
                 match result {
                     Ok((q, cams)) => {
                         trace!("login successful cameras={}", cams.len());
+                        let empty_local = q.empty_local_list();
                         STATE.lock().unwrap().q = Some(Arc::new(q));
                         if let Some(dir) = recent::directory() {
                             match recent::update(&dir, &host, Some((&user, limit))) {
@@ -127,10 +128,10 @@ extern "C" fn request(s: *const c_char) {
                                 Err(_) => trace!("Could not save recent recorders"),
                             }
                         }
-                        emit(json!({"type":"connected","cams":cams}));
+                        emit(json!({"type":"connected","cams":cams,"emptyLocal":empty_local}));
                     }
                     Err(e) => {
-                        trace!("login or camera discovery failed");
+                        trace!("login failed");
                         emit(json!({"type":"failed","error":e.to_string()}))
                     }
                 }

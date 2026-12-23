@@ -46,6 +46,7 @@ ApplicationWindow {
     property bool busy: false
     property string failure: ""
     property var cameras: []
+    property bool emptyLocal: false
     property var recentRecorders: []
     property int parallelRequests: 4
     property bool hardwareAcceleration: true
@@ -296,7 +297,11 @@ ApplicationWindow {
             detail: "Alarm recording", key: "alarm:" + r.id + ":" + r.start
         })) : []
     readonly property var alertRows: entries.concat(recordedAlarms).filter((e) => {
-        return e.event && e.start >= day && e.start < nextDay && cameras.some((cam, i) => {
+        if (!e.event || e.start < day || e.start >= nextDay)
+            return false;
+        if (!cameras.length)
+            return e.id === null;
+        return cameras.some((cam, i) => {
             return cam.id === e.id && (!onlyGrid || order.includes(i));
         });
     }).sort((a, b) => {
@@ -331,12 +336,12 @@ ApplicationWindow {
     property double healthUntil: 0
 
     function pollHealth(initial = false) {
-        if (healthToken || !connected)
+        if (healthToken || !connected || !cameras.length)
             return;
         const end = Date.now();
         const request = {op: "health", initial: initial, token: ++serial};
         healthToken = request.token;
-        if (!historyError && end - healthUntil >= 60000) {
+        if (!historyError && !historyToken && end - healthUntil >= 60000) {
             request.begin = Math.max(end - 3600000, healthUntil - 30000);
             request.end = end;
         }
@@ -344,7 +349,7 @@ ApplicationWindow {
     }
 
     Timer {
-        running: connected
+        running: connected && cameras.length > 0
         interval: 15000
         repeat: true
         onTriggered: pollHealth()
@@ -389,7 +394,7 @@ ApplicationWindow {
     }
 
     function getAlerts(more, refresh = false) {
-        if (!connected || historyToken)
+        if (!connected || historyToken || emptyLocal || (!cameras.length && drawer !== "Alerts"))
             return ;
 
         historyToken = ++serial;
@@ -428,6 +433,9 @@ ApplicationWindow {
             alarmCursor[hit.id] = hit.start + 60000;
         } else {
             historyError = "";
+            // Only backfill connection history once the first log request succeeds.
+            if (!healthUntil && cameras.length)
+                pollHealth(true);
             if (!historyRefresh) {
                 if (!historyOffset)
                     historyRows = [];
@@ -554,7 +562,7 @@ ApplicationWindow {
         if (track.settled && track.camera && track.stamp > 0 && track.stamp <= now && !peek.gap && requestPreview(track.camera.id, track.stamp, true))
             return ;
 
-        if (!alertList.visible || alertList.moving)
+        if (!cameras.length || !alertList.visible || alertList.moving)
             return ;
 
         let first = Math.max(0, Math.floor((alertList.contentY - alertList.originY) / 102));
@@ -1017,6 +1025,8 @@ ApplicationWindow {
     onDrawerChanged: {
         if (drawer !== "Alerts" && !hoverRequest)
             cancelPreview();
+        if (drawer === "Alerts" && !cameras.length && !historyEnd)
+            getAlerts(false);
     }
     onDayChanged: {
         if (connected && gridIds.length) {
@@ -1039,7 +1049,8 @@ ApplicationWindow {
 
     Timer {
         interval: 10000
-        running: connected && !historyError && day === midnight(now, 0) && host.text !== "demo.invalid"
+        running: connected && !historyError && (cameras.length > 0 || drawer === "Alerts")
+                 && day === midnight(now, 0) && host.text !== "demo.invalid"
         repeat: true
         onTriggered: getAlerts(false, true)
     }
@@ -1125,18 +1136,16 @@ ApplicationWindow {
             case "connected":
                 busy = false;
                 cameras = e.cams;
+                emptyLocal = e.emptyLocal;
                 sessionToken = ++serial;
                 timelineUnavailable = false;
                 retryTimelineAt = 0;
                 backend.showGrid(app, loginWindow);
                 connected = true;
-                resetAlerts();
                 healthUntil = 0;
-                pollHealth(true);
-                send({
-                    "op": "index",
-                    "token": sessionToken
-                });
+                resetAlerts();
+                if (cameras.length)
+                    send({op: "index", token: sessionToken});
                 if (host.text === "demo.invalid" && cameras.length === 4) {
                     order = [0, 1, 2, 3];
                     active = 0;
@@ -1259,7 +1268,7 @@ ApplicationWindow {
     }
 
     Timer {
-        running: connected
+        running: connected && cameras.length > 0
         repeat: true
         interval: 2500
         onTriggered: send({
@@ -1683,6 +1692,7 @@ ApplicationWindow {
 
                 Action {
                     text: app.t("Alerts") + (alertRows.length ? "  " + alertRows.length + (historyMore ? "+" : "") : "")
+                    enabled: !emptyLocal
                     primary: drawer === "Alerts"
                     onClicked: drawer = primary ? "" : "Alerts"
                 }
@@ -1718,9 +1728,11 @@ ApplicationWindow {
                         });
                         downloads = [];
                         drawer = "";
+                        notice = "";
                         healthToken = 0;
                         snapshotTarget = null;
                         cameras = [];
+                        emptyLocal = false;
                         backend.hideGrid();
                         connected = false;
                         indexEntries = [];
@@ -1740,8 +1752,8 @@ ApplicationWindow {
             id: rail
 
             enabled: solo < 0
-            visible: connected && wall.expansion < 1
-            width: 206
+            visible: connected && cameras.length > 0 && wall.expansion < 1
+            width: cameras.length ? 206 : 0
             anchors.top: head.bottom
             anchors.bottom: parent.bottom
             color: panel
@@ -1864,6 +1876,7 @@ ApplicationWindow {
 
                 Action {
                     text: order.length ? app.t("Clear grid") : app.t("View all")
+                    enabled: cameras.length > 0
                     Layout.fillWidth: true
                     onClicked: {
                         if (order.length) {
@@ -1912,10 +1925,17 @@ ApplicationWindow {
             width: parent.width - x - 8 - inspector.width
             height: parent.height - y - footer.height - 8
 
+            Rectangle {
+                anchors.fill: parent
+                visible: !order.length
+                color: app.color
+            }
+
             Column {
                 anchors.centerIn: parent
                 spacing: 14
                 visible: !order.length
+                width: Math.max(1, Math.min(parent.width - 32, 460))
 
                 Grid {
                     anchors.horizontalCenter: parent.horizontalCenter
@@ -1938,13 +1958,27 @@ ApplicationWindow {
                 }
 
                 Txt {
-                    text: app.t("Choose your view")
+                    text: cameras.length ? app.t("Choose your view") : app.t("No accessible QVR Pro cameras")
                     font.pixelSize: 22
-                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
                 }
 
                 Caption {
-                    text: app.t("Click or drag a camera here to begin.")
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    text: cameras.length ? app.t("Click or drag a camera here to begin.")
+                          : emptyLocal ? app.t("Check the local camera list and reconnect.")
+                          : app.t("You’re signed in. Check camera access on the recorder or use a local camera list.")
+                }
+
+                Action {
+                    visible: !cameras.length && !emptyLocal && drawer !== "Alerts"
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: app.t("View alerts")
+                    onClicked: drawer = "Alerts"
                 }
 
             }
@@ -2733,15 +2767,25 @@ ApplicationWindow {
 
                     Action {
                         text: onlyGrid ? app.t("In grid") : app.t("All cameras")
+                        visible: cameras.length > 0
                         primary: onlyGrid
                         implicitHeight: 29
                         onClicked: onlyGrid = !onlyGrid
                     }
 
                     Caption {
+                        visible: cameras.length > 0
                         Layout.fillWidth: true
                         horizontalAlignment: Text.AlignHCenter
                         text: app.calendarLocale.toString(new Date(day), "ddd, d MMM")
+                    }
+
+                    Action {
+                        visible: !cameras.length
+                        Layout.fillWidth: true
+                        implicitHeight: 29
+                        text: date(day) + "  ▾"
+                        onClicked: dates.open()
                     }
 
                     Action {
@@ -2760,11 +2804,12 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     color: alarm
                     wrapMode: Text.Wrap
-                    text: app.message(historyError) + " " + (currentCoverage?.ranges ? app.t("Showing alarm recordings for cameras in the grid.") : app.t("Select a camera to search its alarm recordings."))
+                    text: !cameras.length ? app.message(historyError) : app.message(historyError) + " " +
+                          (currentCoverage?.ranges ? app.t("Showing alarm recordings for cameras in the grid.") : app.t("Select a camera to search its alarm recordings."))
                 }
 
                 Action {
-                    visible: !!historyError && !currentCoverage?.ranges
+                    visible: !!historyError && cameras.length > 0 && !currentCoverage?.ranges
                     Layout.fillWidth: true
                     enabled: active >= 0 && !historyToken
                     text: app.t("Find next alarm recording")
@@ -2782,7 +2827,7 @@ ApplicationWindow {
 
                     Caption {
                         anchors.centerIn: parent
-                        visible: !alertRows.length
+                        visible: !alertRows.length && !historyError
                         text: historyToken ? app.t("Checking recordings…") : onlyGrid ? app.t("No alerts for this view") : app.t("No alerts for this day")
                     }
 
@@ -2811,7 +2856,8 @@ ApplicationWindow {
 
                             x: 8
                             y: 12
-                            width: Math.min(116, parent.width * 0.35)
+                            visible: !!alertCard.cam
+                            width: visible ? Math.min(116, parent.width * 0.35) : 0
                             height: 72
                             color: field
                             radius: 5
@@ -2847,7 +2893,7 @@ ApplicationWindow {
                             Txt {
                                 width: parent.width
                                 elide: Text.ElideRight
-                                text: alertCard.cam ? alertCard.cam.name : ""
+                                text: alertCard.cam ? alertCard.cam.name : modelData.source || app.t("Surveillance event")
                                 font.weight: Font.DemiBold
                             }
 
@@ -2863,6 +2909,7 @@ ApplicationWindow {
 
                         MouseArea {
                             id: cardMouse
+                            enabled: !!alertCard.cam
 
                             anchors.fill: parent
                             hoverEnabled: true
@@ -2881,6 +2928,7 @@ ApplicationWindow {
                             leftPadding: 8
                             rightPadding: 8
                             text: app.t("Clip")
+                            visible: !!alertCard.cam
                             flatStyle: true
                             onClicked: markAlert(modelData)
                             ToolTip.visible: hovered
@@ -3035,11 +3083,11 @@ ApplicationWindow {
             id: footer
 
             enabled: solo < 0
-            visible: connected && wall.expansion < 1
+            visible: connected && cameras.length > 0 && wall.expansion < 1
             anchors.left: rail.right
             anchors.right: parent.right
             anchors.bottom: parent.bottom
-            height: 172
+            height: cameras.length ? 172 : 0
             color: panel
 
             RowLayout {
@@ -3390,6 +3438,7 @@ ApplicationWindow {
         Popup {
             id: dates
 
+            readonly property bool logsOnly: !cameras.length && drawer === "Alerts"
             property double month: monthStart(day)
             readonly property double today: midnight(now, 0)
             readonly property int firstColumn: (new Date(month).getDay() + 6) % 7
@@ -3444,13 +3493,14 @@ ApplicationWindow {
                 let hit = summary[a].recording;
                 dates.close();
                 day = a;
-                seek(hit ? hit.stamp : a);
+                if (!logsOnly)
+                    seek(hit ? hit.stamp : a);
             }
 
-            x: rail.width + 16
-            y: Math.max(6, app.height - footer.height - height - 4)
+            x: logsOnly ? app.width - width - 10 : rail.width + 16
+            y: logsOnly ? head.height + 92 : Math.max(6, app.height - footer.height - height - 4)
             width: 346
-            height: 378
+            height: logsOnly ? 340 : 378
             padding: 16
             focus: true
             onOpened: browse(monthStart(day))
@@ -3512,7 +3562,7 @@ ApplicationWindow {
                             width: parent.width / 7
                             height: 35
                             opacity: a < dates.month || a >= dates.following ? 0 : enabled ? 1 : 0.3
-                            enabled: !!info && gridIds.length > 0
+                            enabled: !!info && (dates.logsOnly || gridIds.length > 0)
                             hoverEnabled: true
                             Accessible.name: date(a) + (events ? app.t(", recording and events") : recorded ? app.t(", recording") : "")
                             onClicked: dates.choose(a)
@@ -3549,8 +3599,9 @@ ApplicationWindow {
 
                 RowLayout {
                     width: parent.width
-                    Caption { text: app.t("●  Recording"); color: accentInk }
-                    Caption { text: app.t("◯  Events"); color: alarm; Layout.fillWidth: true }
+                    Caption { visible: !dates.logsOnly; text: app.t("●  Recording"); color: accentInk }
+                    Caption { visible: !dates.logsOnly; text: app.t("◯  Events"); color: alarm; Layout.fillWidth: true }
+                    Item { visible: dates.logsOnly; Layout.fillWidth: true }
                     Action {
                         text: app.t("Today")
                         implicitHeight: 26
@@ -3559,6 +3610,7 @@ ApplicationWindow {
                 }
 
                 RowLayout {
+                    visible: !dates.logsOnly
                     width: parent.width
                     Caption {
                         Layout.fillWidth: true

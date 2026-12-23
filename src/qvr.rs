@@ -20,10 +20,19 @@ mod timeline;
 use pool::{Pool, Priority, Requests};
 use std::sync::atomic::AtomicBool;
 
+#[derive(PartialEq)]
+enum CameraSource {
+    Local,
+    Management,
+    Streaming,
+    Unavailable,
+}
+
 pub struct Qvr {
     pool: Pool,
     channels: Vec<String>,
-    poll_cameras: bool,
+    camera_source: CameraSource,
+    logs_denied: AtomicBool,
     snapshot_denied: std::sync::atomic::AtomicBool,
     http: Client,
     origin: Url,
@@ -108,12 +117,9 @@ impl<'a> Requests<'a> {
             break (res, permit);
         };
         if res.status().as_u16() == 403 {
-            if op == "Camera list" {
-                bail!(
-                    "QVR denied camera discovery (403). Check Surveillance Management permission."
-                )
-            }
-            bail!("{op} denied by QVR (403). Check account permissions.")
+            return Err(anyhow::Error::msg(res.status()).context(format!(
+                "{op} denied by QVR (403). Check account permissions."
+            )));
         }
         ensure!(
             res.status().is_success(),
@@ -170,6 +176,40 @@ fn local_list(origin: &Url, user: &str) -> Result<Option<Value>> {
     let host = list["host"].as_str().context("Camera list requires host")?;
     Ok((address(host)? == *origin && list["user"] == user).then_some(list))
 }
+
+fn camera_rows(rows: &Value) -> Vec<Value> {
+    let mut cams = vec![];
+    let Some(rows) = rows.as_array() else {
+        return cams;
+    };
+    for c in rows {
+        let Some(id) = c["guid"].as_str() else {
+            continue;
+        };
+        if id.is_empty()
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+        {
+            continue;
+        }
+        let fps = c["frame_rate_setting"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .or_else(|| c["frame_rate_setting"].as_u64())
+            .unwrap_or(25)
+            .clamp(1, 120);
+        let streams = c["streams"].as_u64().or_else(|| {
+            c["stream_state"]
+                .as_array()
+                .filter(|v| !v.is_empty())
+                .map(|v| v.len() as u64)
+        });
+        cams.push(json!({"id":id,"connection":health::connection(c),"streams":streams,"name":c["name"].as_str().unwrap_or(id),"fps":fps,"resolution":c["video_resolution_setting"].as_str().unwrap_or("")}));
+    }
+    cams
+}
+
 impl Qvr {
     pub fn set_request_limit(&self, limit: usize) {
         self.pool.set_limit(limit);
@@ -209,57 +249,65 @@ impl Qvr {
             sid,
             insecure,
             channels: vec![],
-            poll_cameras: false,
+            camera_source: CameraSource::Unavailable,
+            logs_denied: Default::default(),
             snapshot_denied: Default::default(),
         };
-        let list = match local_list(&q.origin, user)? {
-            Some(list) => {
+        // A valid session is independent of the recorder's management APIs.
+        // A matching local list is authoritative, even when it is empty.
+        let cams = match local_list(&q.origin, user) {
+            Ok(None) => q.discover(),
+            Ok(Some(list)) => {
+                q.camera_source = CameraSource::Local;
                 trace!("using scoped local camera list");
-                list
+                camera_rows(&list["datas"])
             }
-            None => {
-                q.poll_cameras = true;
-                q.pool
-                    .requests(Priority::Playback, None)
-                    .object("Camera list", q.camera_list()?)?
+            Err(_) => {
+                q.camera_source = CameraSource::Local;
+                trace!("could not read local camera list");
+                vec![]
             }
         };
-        let mut cams = vec![];
-        for c in list["datas"]
-            .as_array()
-            .context("QVR camera list unavailable")?
-        {
-            let Some(id) = c["guid"].as_str() else {
-                continue;
-            };
-            if id.is_empty()
-                || !id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-            {
-                continue;
-            }
-            let fps = c["frame_rate_setting"]
-                .as_str()
-                .and_then(|s| s.parse().ok())
-                .or_else(|| c["frame_rate_setting"].as_u64())
-                .unwrap_or(25)
-                .clamp(1, 120);
-            let streams = c["streams"].as_u64().or_else(|| {
-                c["stream_state"]
-                    .as_array()
-                    .filter(|v| !v.is_empty())
-                    .map(|v| v.len() as u64)
-            });
-            cams.push(json!({"id":id,"connection":health::connection(c),"streams":streams,"name":c["name"].as_str().unwrap_or(id),"fps":fps,"resolution":c["video_resolution_setting"].as_str().unwrap_or("")}));
-        }
-        ensure!(!cams.is_empty(), "No accessible QVR Pro cameras");
         q.channels = cams
             .iter()
             .filter_map(|c| c["id"].as_str().map(str::to_owned))
             .collect();
         Ok((q, cams))
     }
+
+    fn discover(&mut self) -> Vec<Value> {
+        let requests = self.pool.requests(Priority::Background, None);
+        let list = self
+            .camera_list()
+            .and_then(|r| requests.object("Camera list", r));
+        if let Ok(list) = list {
+            let cameras = camera_rows(&list["datas"]);
+            if !cameras.is_empty() {
+                self.camera_source = CameraSource::Management;
+                return cameras;
+            }
+        }
+        // Streaming Output has its own permissions. Do not poll camera/list
+        // for status if only the streaming channel list was accessible.
+        if !self.preview_delay().is_zero() {
+            return vec![];
+        }
+        trace!("Camera discovery unavailable or empty, checking streaming channels");
+        let cameras = self
+            .get("qshare/StreamingOutput/channels")
+            .and_then(|r| requests.object("Streaming channels", r))
+            .map(|list| camera_rows(&list["channels"]))
+            .unwrap_or_default();
+        if !cameras.is_empty() {
+            self.camera_source = CameraSource::Streaming;
+        }
+        cameras
+    }
+
+    pub fn empty_local_list(&self) -> bool {
+        self.camera_source == CameraSource::Local && self.channels.is_empty()
+    }
+
     fn camera_list(&self) -> Result<RequestBuilder> {
         Ok(self.get("camera/list")?.query(&[("ver", "1.1.0")]))
     }
@@ -838,6 +886,18 @@ mod tests {
         );
     }
     #[test]
+    fn discovery_accepts_minimal_channels_and_skips_unusable_rows() {
+        let cams = camera_rows(&json!([
+            {"guid":"A_1-2","name":"Entrance"}, {"guid":"../bad"}, {}, {"guid":""}
+        ]));
+        assert_eq!(cams.len(), 1);
+        assert_eq!(cams[0]["id"], "A_1-2");
+        assert_eq!(cams[0]["connection"], "Unknown");
+        assert_eq!(cams[0]["fps"], 25);
+        assert!(camera_rows(&Value::Null).is_empty());
+    }
+
+    #[test]
     fn only_authority() {
         for bad in ["", "http://host", "a@b", "a/b", "a?b", "a#b"] {
             assert!(address(bad).is_err())
@@ -853,7 +913,8 @@ mod tests {
             sid: "demo".into(),
             insecure: false,
             channels: vec![],
-            poll_cameras: false,
+            camera_source: CameraSource::Unavailable,
+            logs_denied: Default::default(),
             snapshot_denied: Default::default(),
         };
         let base = q.origin.join("/feed/index.m3u8").unwrap();

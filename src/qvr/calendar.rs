@@ -25,6 +25,7 @@ impl Qvr {
         };
         let start = first["begin"].as_i64().context("Missing start")?;
         let end = days[0]["end"].as_i64().context("Missing end")?;
+        let mut logs = request["logs"] == true && !self.logs_denied.load(Ordering::Relaxed);
         if let Ok(rows) = self.timeline(&ids, start, end, cancel) {
             let mut missing = vec![];
             for day in days {
@@ -39,7 +40,7 @@ impl Qvr {
             }
             // Some surveillance events don't produce alarm recordings.
             // Show the intervals immediately, then supplement them from logs.
-            if request["logs"] == true && request["timelineOnly"] != true && !missing.is_empty() {
+            if logs && request["timelineOnly"] != true && !missing.is_empty() {
                 let dates = self.event_days(&ids, &missing, cancel)?;
                 if !dates.is_empty() {
                     publish(json!({"eventDays":dates}));
@@ -52,7 +53,6 @@ impl Qvr {
             bail!("Timeline unavailable")
         }
         trace!("Calendar using sequential playback checks");
-        let mut logs = request["logs"] == true;
         let mut incomplete = false;
         let mut probed = false;
         let mut failures = 0;
@@ -101,7 +101,7 @@ impl Qvr {
                 match self.event_days(&ids, &[(begin, end)], cancel) {
                     Ok(found) => event = !found.is_empty(),
                     Err(_) => {
-                        // Don't retry denied log access for every remaining day.
+                        // Don't retry a failed log query for every remaining day.
                         logs = false;
                         incomplete = true;
                     }

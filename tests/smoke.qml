@@ -179,10 +179,62 @@
                   "Equal theme preview sizes");
         }
 
+        function tryAccount(name) {
+            disconnectButton.clicked();
+            host.text = name + ".invalid";
+            user.text = name;
+            password.text = "demo";
+            login();
+        }
+
         interval: 1700
         repeat: true
         running: true
         onTriggered: {
+            if (stage >= 36) {
+                if (stage === 36) {
+                    check(connected && cameras.length === 1 && cameras[0].name === "Entrance" &&
+                          historyError === "Surveillance logs are unavailable for this account.",
+                          "Streaming channels available without management or logs");
+                    select(0);
+                } else if (stage === 37) {
+                    check(tiles.itemAt(0).hasFrame, "Restricted viewer can watch live");
+                    seek(Date.now() - 60000);
+                } else if (stage === 38) {
+                    check(tiles.itemAt(0).hasFrame && tiles.itemAt(0).mode.startsWith("Replay"),
+                          "Restricted viewer can play recordings");
+                    tryAccount("logs");
+                } else if (stage === 39 || stage === 43) {
+                    check(connected && !cameras.length && !tiles.count && active === -1 &&
+                          !historyEnd && !healthToken && !rail.visible, "Signed in without discovery");
+                    drawer = "Alerts";
+                } else if (stage === 40) {
+                    check(alertRows.length === 1 && alertRows[0].source === "Gate" &&
+                          alertRows[0].id === null && !previewToken, "Read-only logs without cameras");
+                    scene.grabToImage(image => check(image.saveToFile(dir + "/logs-only.png"), "Read-only alerts screenshot"));
+                } else if (stage === 41) {
+                    check(!footer.visible && !notice, "No playback controls or previous session notice");
+                    dates.open();
+                    const yesterday = midnight(now, -1);
+                    dates.browse(dates.monthStart(yesterday));
+                    const cell = calendarCells.itemAt(dates.firstColumn + new Date(yesterday).getDate() - 1);
+                    check(cell.enabled, "Log date picker needs no active camera");
+                    cell.clicked();
+                } else if (stage === 42) {
+                    check(!dates.visible && !app.start && !scanning && alertRows.length === 1 &&
+                          alertRows[0].start === midnight(now, -1), "Read older alerts without playback");
+                    tryAccount("empty");
+                } else if (stage === 44) {
+                    check(connected && !alertRows.length && historyError === "Surveillance logs are unavailable for this account.",
+                          "Camera list empty and logs denied");
+                    tryAccount("rejected");
+                } else {
+                    check(!connected && !busy && !!failure && loginWindow.visible, "Invalid login still rejected");
+                    Qt.quit();
+                }
+                stage++;
+                return;
+            }
             if (stage === -3) {
                 loginWindow.showFullScreen();
                 stage++;
@@ -633,7 +685,7 @@
                 check(!detector.feeds.length && !detector.job && notice.startsWith("Cannot open the YOLO model"),
                       "Bad model stops detection");
                 check(tiles.itemAt(2).token === zoomToken && tiles.itemAt(2).hasFrame, "Stream uninterrupted");
-                Qt.quit();
+                tryAccount("viewer");
             }
             stage++;
         }

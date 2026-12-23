@@ -84,7 +84,11 @@ The camera list shows connection status independently of recording and playback.
 
 ## Viewer accounts and diagnostics
 
-The camera discovery API can return HTTP 403 even when a user may watch specific cameras. [Home Assistant documents](https://www.home-assistant.io/integrations/qvr_pro/) a separate Surveillance Management privilege. To use a viewer account without changing privileges, put a private `qvrplay-cameras.json` in the working directory or point `QVRPLAY_CAMERAS` at a file. The file is matched against the HTTPS origin and exact username. Each camera still needs the recorder’s authorization. Only include GUIDs for channels granted to that user. The example uses placeholders.
+You can sign in without camera discovery or surveillance log permissions. If the management camera list is unavailable or empty, QVR Play tries the recorder’s Streaming Output channel list with the same account. If neither list provides cameras, open **Alerts** to read any events your account can access. These entries have no thumbnails or playback controls.
+
+If QVR denies log access, the player stops requesting logs until you reconnect. Live video, playback and alarm recording intervals remain available according to your permissions.
+
+If you have viewing rights but neither list shows your cameras, put a private `qvrplay-cameras.json` in the working directory or point `QVRPLAY_CAMERAS` at a file. The file is matched against the HTTPS origin and exact username. Each camera still needs the recorder’s authorization. Only include GUIDs for channels granted to that user. The example uses placeholders.
 
 ```json
 {

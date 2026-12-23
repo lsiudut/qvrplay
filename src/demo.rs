@@ -63,6 +63,38 @@ pub fn response(r: RequestBuilder) -> Result<Response> {
             .map(|(_, v)| v.into_owned())
             .unwrap_or_default()
     };
+    #[cfg(feature = "smoke")]
+    match (u.host_str().unwrap_or_default(), u.path()) {
+        ("rejected.invalid", "/cgi-bin/authLogin.cgi") => {
+            return Ok(http::Response::new(b"<authPassed>0</authPassed>".to_vec()).into());
+        }
+        ("viewer.invalid" | "logs.invalid", "/qvrpro/camera/list")
+        | ("logs.invalid" | "empty.invalid", "/qvrpro/qshare/StreamingOutput/channels")
+        | ("viewer.invalid", "/qvrpro/logs/logs") => {
+            return Ok(http::Response::builder()
+                .status(403)
+                .body(Vec::<u8>::new())?
+                .into());
+        }
+        ("empty.invalid", "/qvrpro/camera/list") => {
+            return Ok(http::Response::new(br#"{"datas":[]}"#.to_vec()).into());
+        }
+        ("viewer.invalid", "/qvrpro/qshare/StreamingOutput/channels") => {
+            let list = json!({"channels":[{"guid":"demo0","name":"Entrance"}]});
+            return Ok(http::Response::new(serde_json::to_vec(&list)?).into());
+        }
+        ("logs.invalid", "/qvrpro/logs/logs") => {
+            anyhow::ensure!(!u.query_pairs().any(|(key, _)| key == "global_channel_id"));
+            let start: i64 = query("start_time").parse()?;
+            let logs = json!({"code":200,"items":[{"source_name":"Gate","UTC_time":start,
+                "global_channel_id":"hidden","log_type":3,"content":"Motion detected"}]});
+            return Ok(http::Response::new(serde_json::to_vec(&logs)?).into());
+        }
+        ("empty.invalid", "/qvrpro/logs/logs") => {
+            return Ok(http::Response::new(br#"{"code":2483159049}"#.to_vec()).into());
+        }
+        _ => {}
+    }
     let data = match u.path() {
         "/cgi-bin/authLogin.cgi" => b"<authPassed>1</authPassed><authSid>demo</authSid>".to_vec(),
         "/qvrpro/camera/list" => {
