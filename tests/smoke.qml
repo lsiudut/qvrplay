@@ -144,11 +144,44 @@
             }
             if (stage === 4) {
                 check(solo === 0 && !tiles.itemAt(1).watching && tiles.itemAt(0).mode.startsWith("Main"), "Full screen");
+                // Give the compositor time to confirm each window state. On
+                // Wayland the requested state can change after the next frame.
+                interval = 400;
                 fullscreen(0);
+            }
+            if (stage === 5) {
+                check(solo === -1 && app.visibility === Window.Windowed, "Restore windowed grid");
+                app.showMaximized();
+            }
+            if (stage === 6) {
+                check(app.visibility === Window.Maximized, "Maximize grid");
+                fullscreen(1);
+            }
+            if (stage === 7) {
+                check(solo === 1 && app.visibility === Window.FullScreen, "Expand from maximized grid");
+                pointerEvents.keyClick(Qt.Key_Escape, Qt.NoModifier, 1);
+            }
+            if (stage === 8) {
+                check(solo === -1 && app.visibility === Window.Maximized, "Escape restores maximized grid");
+                fullscreen(0);
+            }
+            if (stage === 9) {
+                let exitButton = tiles.itemAt(0).children.find(item => item.text === "Exit");
+                pointerEvents.mouseClick(exitButton, exitButton.width / 2, exitButton.height / 2, Qt.LeftButton, Qt.NoModifier, 1);
+            }
+            if (stage === 10) {
+                check(solo === -1 && app.visibility === Window.Maximized, "Exit restores maximized grid");
+                app.showFullScreen();
+            }
+            if (stage === 11) {
+                fullscreen(1);
+                pointerEvents.keyClick(Qt.Key_Escape, Qt.NoModifier, 1);
+                check(solo === -1 && app.visibility === Window.FullScreen, "Escape keeps grid full screen");
+                interval = 1700;
                 dates.open();
                 scan();
             }
-            if (stage === 5) {
+            if (stage === 12) {
                 check(found.length > 0, "Recording scan");
                 Qt.quit();
             }

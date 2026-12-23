@@ -13,6 +13,7 @@
 #include <QTimer>
 #include <QVideoFrame>
 #include <QVideoSink>
+#include <QWindow>
 
 extern "C" void request(const char *);
 extern "C" char *poll_event();
@@ -93,6 +94,12 @@ class Bridge : public QObject {
   QHash<int, QPointer<QVideoSink>> sinks;
 
 public:
+  Q_INVOKABLE void enterCameraFullscreen(QWindow *window) {
+    // showFullScreen() clears WindowMaximized. Keep it set so Wayland
+    // compositors can restore the maximized grid when fullscreen ends.
+    if (window)
+      window->setWindowStates(window->windowStates() | Qt::WindowFullScreen);
+  }
   Q_INVOKABLE void releasePreview(int token) {
     auto &m = mailbox();
     QMutexLocker lock(&m.lock);

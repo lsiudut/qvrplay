@@ -23,6 +23,7 @@ ApplicationWindow {
     property var order: []
     property int active: -1
     property int solo: -1
+    property int gridVisibility: Window.Windowed
     property int serial: 0
     property int sessionToken: 0
     property int revision: 0
@@ -454,11 +455,14 @@ ApplicationWindow {
     function fullscreen(i) {
         if (solo >= 0) {
             solo = -1;
-            app.showNormal();
+            if (app.visibility !== gridVisibility)
+                app.visibility = gridVisibility;
         } else {
+            gridVisibility = app.visibility;
             active = i;
             solo = i;
-            app.showFullScreen();
+            if (gridVisibility !== Window.FullScreen)
+                backend.enterCameraFullscreen(app);
         }
     }
 

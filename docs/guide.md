@@ -145,4 +145,6 @@ tests/smoke.sh
 
 The smoke test runs Qt offscreen with the QtTest QML module and launches the player with an empty executable search directory. It checks four live video sinks, grid reordering, synchronized replay mode, full screen, recording scans, alert and timeline previews, clip selection, keyboard navigation, cancellation and queue progression, and an MP4 checked by ffprobe. It prints a temporary directory with screenshots and the clip. This fixture substitutes HTTP response bodies in-process, so it cannot validate TLS, endpoint compatibility or the alarm listener's networking.
 
+To test window restoration with a Wayland compositor, run `QVRPLAY_SMOKE_PLATFORM=wayland tests/smoke.sh`. The demo opens a visible window and tests returning to the maximized grid with both Escape and Exit. Leave the window focused until it closes.
+
 For a real recorder test, first verify camera enumeration and one main stream. Shrink the window to exercise the substream. Check VA-API on a supported device, then compare simultaneous replay of an identifiable event across two cameras and inspect a short exported clip. If a request fails, useful diagnostics include the QVR Pro and QTS versions, the operation, HTTP status, and redacted field names. Keep credentials, session IDs, signed media URLs, camera addresses and actual footage private.
