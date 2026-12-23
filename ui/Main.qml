@@ -97,6 +97,8 @@ ApplicationWindow {
     property double start: 0
     property double epoch: 0
     property double pausedAt: 0
+    property int stepJob: 0
+    property int pendingSteps: 0
     property double position: pausedAt || (start ? start + Math.max(0, now - epoch) : now)
     property double markIn: 0
     property double markOut: 0
@@ -556,20 +558,78 @@ ApplicationWindow {
     function pause() {
         if (pausedAt) {
             seek(pausedAt);
-            return ;
+            return;
         }
-        if (!start)
-            return ;
-
-        pausedAt = position;
+        const selected = tiles.itemAt(active);
+        if (!selected?.hasFrame)
+            return;
+        const stamp = backend.freeze(selected.token);
+        pausedAt = stamp > 0 ? Math.min(stamp, Date.now()) : position;
+        start = pausedAt;
+        if (pausedAt < day || pausedAt >= nextDay)
+            day = midnight(pausedAt, 0);
         for (let i of order) {
-            let t = tiles.itemAt(i);
-            if (t.token)
-                send({
-                "op": "stop",
-                "token": t.token
-            });
+            const tile = tiles.itemAt(i);
+            if (tile.watching)
+                tile.freeze();
+        }
+    }
 
+    function stepFrame(direction) {
+        if (!pausedAt)
+            pause();
+        if (!pausedAt || active < 0)
+            return;
+        if (stepJob) {
+            pendingSteps = Math.max(-8, Math.min(8, pendingSteps + direction));
+            return;
+        }
+        const tile = tiles.itemAt(active);
+        if (tile?.watching)
+            stepJob = tile.requestFrame(backend.freeze(tile.token) || pausedAt, direction);
+    }
+
+    function stepped(e) {
+        for (let i of order) {
+            const tile = tiles.itemAt(i);
+            if (!tile || tile.stepToken !== e.token)
+                continue;
+            tile.stepToken = 0;
+            const primary = e.token === stepJob;
+            const ok = backend.finishStep(e.token, e.stamp && pausedAt ? tile.token : 0);
+            if (primary)
+                stepJob = 0;
+            if (!pausedAt)
+                return;
+            if (!ok) {
+                if (primary) {
+                    pendingSteps = 0;
+                    toast(app.message(e.error || "No adjacent frame available"));
+                } else {
+                    tile.status = e.error || "No adjacent frame available";
+                }
+                return;
+            }
+            tile.mode = "Paused";
+            tile.status = "";
+            if (!primary)
+                return;
+            pausedAt = e.stamp;
+            start = pausedAt;
+            if (pausedAt < day || pausedAt >= nextDay)
+                day = midnight(pausedAt, 0);
+            if (pendingSteps) {
+                const delta = Math.sign(pendingSteps);
+                pendingSteps -= delta;
+                stepFrame(delta);
+                return;
+            }
+            for (let other of order) {
+                const peer = tiles.itemAt(other);
+                if (other !== i && peer?.watching)
+                    peer.requestFrame(pausedAt, 0);
+            }
+            return;
         }
     }
 
@@ -578,7 +638,12 @@ ApplicationWindow {
             toast("Choose a time in the past");
             return ;
         }
+        if (pausedAt) {
+            for (let i of order)
+                tiles.itemAt(i)?.cancelStep();
+        }
         pausedAt = 0;
+        pendingSteps = 0;
         start = Math.floor(t);
         epoch = Date.now();
         revision++;
@@ -785,6 +850,8 @@ ApplicationWindow {
                 failure = e.error;
                 break;
             case "tile":
+                if (pausedAt)
+                    break;
                 for (let i = 0; i < tiles.count; i++) {
                     let item = tiles.itemAt(i);
                     if (item && item.token === e.token) {
@@ -792,6 +859,9 @@ ApplicationWindow {
                         item.mode = e.label || "";
                     }
                 }
+                break;
+            case "stepped":
+                stepped(e);
                 break;
             case "index":
                 if (connected && e.token === sessionToken)
@@ -913,8 +983,20 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Space"
-        enabled: !gridSettings.visible && start > 0
+        enabled: !gridSettings.visible && connected && active >= 0
         onActivated: pause()
+        autoRepeat: false
+    }
+
+    Shortcut {
+        sequence: ","
+        enabled: !gridSettings.visible && connected && active >= 0
+        onActivated: stepFrame(-1)
+    }
+    Shortcut {
+        sequence: "."
+        enabled: !gridSettings.visible && connected && active >= 0
+        onActivated: stepFrame(1)
     }
 
     Shortcut {
@@ -1483,6 +1565,7 @@ ApplicationWindow {
                     property int slot: solo >= 0 ? 0 : order.indexOf(index)
                     property bool watching: connected && order.includes(index) && (solo < 0 || solo === index)
                     property int token: 0
+                    property int stepToken: 0
                     property string mode: ""
                     readonly property bool hasFrame: video.sourceRect.width > 0
                     property string status: ""
@@ -1519,7 +1602,56 @@ ApplicationWindow {
                         return e.id === modelData.id && e.event && e.start <= now && now - e.start < 6000;
                     }))
 
+                    function freeze() {
+                        restart.stop();
+                        if (token) {
+                            backend.freeze(token);
+                            // Let the existing stream fill a small forward buffer.
+                            endPrefetch.restart();
+                        }
+                        if (!token || !hasFrame) {
+                            requestFrame(pausedAt, 0);
+                            return;
+                        }
+                        mode = "Paused";
+                        status = "";
+                    }
+
+                    Timer {
+                        id: endPrefetch
+                        interval: 1700
+                        onTriggered: if (tile.token && app.pausedAt) app.send({op: "freeze", token: tile.token})
+                    }
+
+                    function cancelStep() {
+                        if (stepToken) {
+                            backend.detach(stepToken);
+                            send({op: "stop", token: stepToken});
+                            if (stepJob === stepToken) {
+                                stepJob = 0;
+                                pendingSteps = 0;
+                            }
+                            stepToken = 0;
+                        }
+                    }
+
+                    function requestFrame(at, direction) {
+                        cancelStep();
+                        restart.stop();
+                        if (!token) {
+                            token = ++serial;
+                            backend.attach(token, video.videoSink);
+                            backend.freeze(token);
+                        }
+                        stepToken = ++serial;
+                        backend.prepareStep(stepToken);
+                        send({op: "step", token: stepToken, source: token, id: modelData.id, at: at, direction: direction});
+                        return stepToken;
+                    }
+
                     function stop() {
+                        endPrefetch.stop();
+                        cancelStep();
                         if (token) {
                             backend.detach(token);
                             send({
@@ -1531,14 +1663,15 @@ ApplicationWindow {
                     }
 
                     function refresh() {
+                        if (pausedAt && watching) {
+                            if (!stepToken)
+                                requestFrame(pausedAt, 0);
+                            return;
+                        }
                         stop();
                         if (!watching)
                             return ;
 
-                        if (pausedAt) {
-                            status = "Paused";
-                            return ;
-                        }
                         token = ++serial;
                         backend.attach(token, video.videoSink);
                         status = "Connecting…";
@@ -1843,6 +1976,34 @@ ApplicationWindow {
 
             }
 
+        }
+
+        Rectangle {
+            visible: connected && solo >= 0
+            anchors.bottom: parent.bottom
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottomMargin: 20
+            radius: 9
+            color: "#cc101721"
+            width: fullReview.width + 16
+            height: 50
+            Row {
+                id: fullReview
+                anchors.centerIn: parent
+                spacing: 10
+                ReviewControls {}
+                Txt {
+                    visible: !!pausedAt
+                    height: 34
+                    font.family: "monospace"
+                    text: Qt.formatDateTime(new Date(pausedAt), "HH:mm:ss.zzz")
+                }
+                Action {
+                    visible: !!app.start
+                    text: app.t("●  Live")
+                    onClicked: app.seek(0)
+                }
+            }
         }
 
         Rectangle {
@@ -2229,14 +2390,10 @@ ApplicationWindow {
                     }
                 }
 
-                Action {
-                    visible: start > 0
-                    text: pausedAt ? app.t("Resume") : app.t("Pause")
-                    onClicked: pause()
-                }
+                ReviewControls {}
 
                 Txt {
-                    text: time(position)
+                    text: pausedAt ? Qt.formatDateTime(new Date(pausedAt), "HH:mm:ss.zzz") : time(position)
                     font.family: "monospace"
                     font.pixelSize: 17
                 }
@@ -2780,6 +2937,35 @@ ApplicationWindow {
 
         }
 
+    }
+
+    component ReviewControls: Row {
+        spacing: 4
+        enabled: app.active >= 0
+        Action {
+            text: "‹"
+            visible: !!app.pausedAt
+            implicitWidth: 32
+            padding: 0
+            Accessible.name: app.t("Previous frame")
+            ToolTip.visible: hovered
+            ToolTip.text: app.t("Previous frame") + "  (,)"
+            onClicked: app.stepFrame(-1)
+        }
+        Action {
+            text: app.pausedAt ? app.t("Resume") : app.t("Pause")
+            onClicked: app.pause()
+        }
+        Action {
+            text: "›"
+            visible: !!app.pausedAt
+            implicitWidth: 32
+            padding: 0
+            Accessible.name: app.t("Next frame")
+            ToolTip.visible: hovered
+            ToolTip.text: app.t("Next frame") + "  (.)"
+            onClicked: app.stepFrame(1)
+        }
     }
 
     component SettingsPanel: Popup {

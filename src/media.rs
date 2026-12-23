@@ -1,3 +1,5 @@
+pub mod step;
+
 use crate::diagnostics::trace;
 use crate::{emit, qvr::Qvr};
 use anyhow::{Context, Result, bail, ensure};
@@ -82,6 +84,7 @@ fn now() -> i64 {
         .as_millis() as i64
 }
 struct Clock {
+    history: Arc<step::History>,
     id: i32,
     cancel: Cancel,
     live: bool,
@@ -131,11 +134,12 @@ fn decoder(clock: &mut Clock) -> Decoder {
         )
     })
 }
-pub fn watch(q: &Qvr, msg: &Value, cancel: Cancel) -> Result<()> {
+pub fn watch(q: &Qvr, msg: &Value, cancel: Cancel, history: Arc<step::History>) -> Result<()> {
     let id = msg["id"].as_str().context("Camera missing")?;
     let token = msg["token"].as_i64().unwrap_or_default() as i32;
     let start = msg["start"].as_i64().unwrap_or_default();
     let mut c = Clock {
+        history,
         id: token,
         cancel,
         live: start == 0,
@@ -224,8 +228,21 @@ pub fn watch(q: &Qvr, msg: &Value, cancel: Cancel) -> Result<()> {
                 );
             }
             count += 1;
+            let frame = c.history.remember(crate::qvr::Frame {
+                stamp: pts,
+                bytes,
+                hevc,
+            });
             ensure!(
-                unsafe { frame_packet(d.0, bytes.as_ptr(), bytes.len() as i32, pts, hevc) },
+                unsafe {
+                    frame_packet(
+                        d.0,
+                        frame.bytes.as_ptr(),
+                        frame.bytes.len() as i32,
+                        pts,
+                        hevc,
+                    )
+                },
                 "Recording decode failed"
             );
         }
@@ -250,18 +267,27 @@ fn direct(q: &Qvr, id: &str, stream: u8, c: &mut Clock) -> Result<()> {
     let d = decoder(c);
     let began = Instant::now();
     let mut first = true;
+    let mut offset = None;
     while !c.cancel.load(Ordering::Relaxed) {
         ensure!(
             c.shown || began.elapsed() < Duration::from_secs(12),
             "Direct stream timed out before decoding video"
         );
-        let Some(f) = packets.read(&mut reader)? else {
+        let Some(mut f) = packets.read(&mut reader)? else {
             continue;
         };
+        // Some live streams use a relative clock. Keep frame deltas while
+        // placing those streams on the same timeline as wall-clock replay.
+        let wall = now();
+        if f.stamp.abs_diff(wall) > 86_400_000 {
+            let shift = offset.get_or_insert_with(|| wall.saturating_sub(f.stamp));
+            f.stamp = f.stamp.saturating_add(*shift);
+        }
         if first {
             trace!("direct first packet size={} hevc={}", f.bytes.len(), f.hevc);
             first = false
         }
+        let f = c.history.remember(f);
         ensure!(
             unsafe { frame_packet(d.0, f.bytes.as_ptr(), f.bytes.len() as i32, f.stamp, f.hevc) },
             "Direct stream decode failed"

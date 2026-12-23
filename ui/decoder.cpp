@@ -1,4 +1,5 @@
 #include <QBuffer>
+#include <QDateTime>
 #include <QImageReader>
 #include <QVideoFrame>
 #include <QVideoFrameFormat>
@@ -15,6 +16,8 @@ extern "C" {
 #include <memory>
 
 void present(int, QVideoFrame);
+extern "C" void remember_segment_packet(void *, const uint8_t *, int, int64_t,
+                                        bool);
 void publishPreview(int, QImage);
 
 static constexpr QSize previewBounds(256, 144);
@@ -88,6 +91,12 @@ struct Decoder {
   // scale the first presentation frame at or after the requested timestamp.
   int64_t previewAt = 0;
   QImage preview;
+  bool stepping = false;
+  int direction = 0;
+  bool crossed = false;
+  AVFrame *candidate = nullptr;
+  int64_t segmentOrigin = AV_NOPTS_VALUE, segmentOffset = 0;
+
   AVCodecContext *ctx = nullptr;
   AVFrame *frame = av_frame_alloc(), *cpu = av_frame_alloc();
   SwsContext *scale = nullptr;
@@ -101,6 +110,7 @@ struct Decoder {
   }
   ~Decoder() {
     sws_freeContext(scale);
+    av_frame_free(&candidate);
     av_frame_free(&frame);
     av_frame_free(&cpu);
     avcodec_free_context(&ctx);
@@ -139,6 +149,25 @@ struct Decoder {
         return true;
       if (ret < 0)
         return false;
+      const auto pts = frame->best_effort_timestamp;
+      if (stepping) {
+        if (pts == AV_NOPTS_VALUE || crossed)
+          continue;
+        // Hold one decoder reference. Transfer only the chosen frame.
+        if (direction > 0) {
+          if (pts <= previewAt)
+            continue;
+          crossed = true;
+        } else if (direction < 0 ? pts >= previewAt : pts > previewAt) {
+          crossed = true;
+          continue;
+        }
+        av_frame_free(&candidate);
+        candidate = av_frame_clone(frame);
+        if (!candidate)
+          return false;
+        continue;
+      }
       bool hw = frame->format == AV_PIX_FMT_VAAPI;
       if (!clock) {
         if (!preview.isNull() || frame->best_effort_timestamp < previewAt)
@@ -150,67 +179,94 @@ struct Decoder {
         if (action == 2)
           continue;
       }
-      AVFrame *f = frame;
-      if (hw) {
-#ifdef QVRPLAY_DMABUF
-        if (imports->enabled) {
-          auto surface = video::importSurface(frame, imports);
-          if (surface.isValid()) {
-            present(id, std::move(surface));
-            continue;
-          }
-          imports->enabled = false;
-          if (qEnvironmentVariableIsSet("QVRPLAY_VIDEO_STATS"))
-            qInfo("QVR Play DMA-BUF export unavailable");
-        }
-#endif
-        av_frame_unref(cpu);
-        if (av_hwframe_transfer_data(cpu, frame, 0) < 0)
-          return false;
-        f = cpu;
-      }
-      if (!clock) {
-        preview = scalePreview(f);
-        if (preview.isNull())
-          return false;
-        continue;
-      }
-      if (!reportedMemory) {
-        video_delivery(id, false);
-        reportedMemory = true;
-      }
-      if (auto shared = video::wrap(f); shared.isValid()) {
-        present(id, std::move(shared));
-        continue;
-      }
-      int w = f->width, h = f->height;
-      QVideoFrameFormat format(QSize(w, h), QVideoFrameFormat::Format_YUV420P);
-      if (f->format == AV_PIX_FMT_YUVJ420P ||
-          f->color_range == AVCOL_RANGE_JPEG)
-        format.setColorRange(QVideoFrameFormat::ColorRange_Full);
-      QVideoFrame out(format);
-      if (!out.map(QVideoFrame::WriteOnly))
+      if (!deliver(hw))
         return false;
-      uint8_t *planes[4] = {};
-      int strides[4] = {};
-      for (int i = 0; i < 3; i++) {
-        planes[i] = out.bits(i);
-        strides[i] = out.bytesPerLine(i);
-      }
-      scale = sws_getCachedContext(scale, w, h, AVPixelFormat(f->format), w, h,
-                                   AV_PIX_FMT_YUV420P, SWS_FAST_BILINEAR,
-                                   nullptr, nullptr, nullptr);
-      bool ok = scale && sws_scale(scale, f->data, f->linesize, 0, h, planes,
-                                   strides) == h;
-      out.unmap();
-      if (!ok)
-        return false;
-      present(id, std::move(out));
     }
+  }
+  void display(QVideoFrame out) {
+    const auto pts = frame->best_effort_timestamp;
+    if (pts > 0 && pts <= INT64_MAX / 1000)
+      out.setStartTime(pts * 1000);
+    present(id, std::move(out));
+  }
+  bool deliver(bool hw) {
+    AVFrame *f = frame;
+    if (hw) {
+#ifdef QVRPLAY_DMABUF
+      if (imports->enabled) {
+        auto surface = video::importSurface(frame, imports);
+        if (surface.isValid()) {
+          display(std::move(surface));
+          return true;
+        }
+        imports->enabled = false;
+        if (qEnvironmentVariableIsSet("QVRPLAY_VIDEO_STATS"))
+          qInfo("QVR Play DMA-BUF export unavailable");
+      }
+#endif
+      av_frame_unref(cpu);
+      if (av_hwframe_transfer_data(cpu, frame, 0) < 0)
+        return false;
+      f = cpu;
+    }
+    if (!clock && !stepping) {
+      preview = scalePreview(f);
+      if (preview.isNull())
+        return false;
+      return true;
+    }
+    if (!reportedMemory) {
+      video_delivery(id, false);
+      reportedMemory = true;
+    }
+    if (auto shared = video::wrap(f); shared.isValid()) {
+      display(std::move(shared));
+      return true;
+    }
+    int w = f->width, h = f->height;
+    QVideoFrameFormat format(QSize(w, h), QVideoFrameFormat::Format_YUV420P);
+    if (f->format == AV_PIX_FMT_YUVJ420P || f->color_range == AVCOL_RANGE_JPEG)
+      format.setColorRange(QVideoFrameFormat::ColorRange_Full);
+    QVideoFrame out(format);
+    if (!out.map(QVideoFrame::WriteOnly))
+      return false;
+    uint8_t *planes[4] = {};
+    int strides[4] = {};
+    for (int i = 0; i < 3; i++) {
+      planes[i] = out.bits(i);
+      strides[i] = out.bytesPerLine(i);
+    }
+    scale = sws_getCachedContext(scale, w, h, AVPixelFormat(f->format), w, h,
+                                 AV_PIX_FMT_YUV420P, SWS_FAST_BILINEAR, nullptr,
+                                 nullptr, nullptr);
+    bool ok = scale && sws_scale(scale, f->data, f->linesize, 0, h, planes,
+                                 strides) == h;
+    out.unmap();
+    if (!ok)
+      return false;
+    display(std::move(out));
+    return true;
   }
 };
 extern "C" Decoder *create_decoder(int id, bool va, void *clock) {
   return new Decoder(id, va, clock);
+}
+extern "C" Decoder *create_step(int token, bool va, int64_t at, int direction) {
+  auto d = new Decoder(token, va, nullptr);
+  d->stepping = true;
+  d->direction = direction;
+  d->previewAt = at;
+  return d;
+}
+extern "C" bool step_ready(Decoder *d) { return d->crossed; }
+extern "C" int64_t finish_step(Decoder *d) {
+  if (!d->ctx || (!d->crossed && !d->send(nullptr)) || !d->candidate)
+    return 0;
+  av_frame_unref(d->frame);
+  av_frame_move_ref(d->frame, d->candidate);
+  if (!d->deliver(d->frame->format == AV_PIX_FMT_VAAPI))
+    return 0;
+  return d->frame->best_effort_timestamp;
 }
 extern "C" Decoder *create_preview(int token, bool va, int64_t at) {
   auto d = new Decoder(token, va, nullptr);
@@ -270,10 +326,29 @@ extern "C" bool transport_stream(Decoder *d, const uint8_t *data, int n) {
     if (avformat_open_input(&fmt, nullptr, av_find_input_format("mpegts"),
                             nullptr) >= 0) {
       int ret;
+      bool first = true;
       while ((ret = av_read_frame(fmt, pkt)) >= 0) {
         auto st = fmt->streams[pkt->stream_index];
         if (st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) {
           av_packet_rescale_ts(pkt, st->time_base, {1, 1000});
+          // MPEG-TS uses a relative clock. Map it onto wall time once
+          // per discontinuity for pausing, while keeping inter-frame deltas.
+          if (pkt->pts != AV_NOPTS_VALUE) {
+            if (first) {
+              const auto now = QDateTime::currentMSecsSinceEpoch();
+              if (d->segmentOrigin == AV_NOPTS_VALUE ||
+                  pkt->pts <= d->segmentOrigin ||
+                  qAbs(now - pkt->pts - d->segmentOffset) > 5000)
+                d->segmentOffset = now - pkt->pts;
+              d->segmentOrigin = pkt->pts;
+              first = false;
+            }
+            pkt->pts += d->segmentOffset;
+            if (pkt->dts != AV_NOPTS_VALUE)
+              pkt->dts += d->segmentOffset;
+            remember_segment_packet(d->clock, pkt->data, pkt->size, pkt->pts,
+                                    st->codecpar->codec_id == AV_CODEC_ID_HEVC);
+          }
           ok = d->open(st->codecpar->codec_id, st->codecpar) && d->send(pkt);
           if (!ok)
             break;

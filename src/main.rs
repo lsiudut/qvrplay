@@ -22,6 +22,7 @@ use std::{
 struct State {
     q: Option<Arc<Qvr>>,
     jobs: HashMap<i64, Cancel>,
+    histories: HashMap<i64, Arc<media::step::History>>,
 }
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Default::default);
 static EVENTS: Mutex<VecDeque<CString>> = Mutex::new(VecDeque::new());
@@ -119,25 +120,50 @@ extern "C" fn request(s: *const c_char) {
                 }
             }
         }
-        "stop" => {
+        "stop" | "freeze" => {
+            if m["op"] == "stop" {
+                state.histories.remove(&token);
+            }
             if let Some(c) = state.jobs.remove(&token) {
                 trace!("cancel job={token}");
                 c.store(true, Ordering::Relaxed)
             }
         }
         "logout" => {
+            state.histories.clear();
             for (_, c) in state.jobs.drain() {
                 c.store(true, Ordering::Relaxed)
             }
             state.q = None;
         }
-        "watch" => {
+        "step" => {
             let Some(q) = state.q.clone() else { return };
+            let source = m["source"].as_i64().unwrap_or_default();
+            let history = state.histories.entry(source).or_default().clone();
             let cancel = Cancel::default();
             state.jobs.insert(token, cancel.clone());
             thread::spawn(move || {
+                let result = media::step::run(&q, &m, &history, &cancel);
+                STATE.lock().unwrap().jobs.remove(&token);
+                if !cancel.load(Ordering::Relaxed) {
+                    let mut event = match result {
+                        Ok(stamp) => json!({"stamp":stamp}),
+                        Err(e) => json!({"error":e.to_string()}),
+                    };
+                    event["type"] = json!("stepped");
+                    event["token"] = json!(token);
+                    emit(event);
+                }
+            });
+        }
+        "watch" => {
+            let Some(q) = state.q.clone() else { return };
+            let cancel = Cancel::default();
+            let history = state.histories.entry(token).or_default().clone();
+            state.jobs.insert(token, cancel.clone());
+            thread::spawn(move || {
                 trace!("watch job={token}");
-                if let Err(e) = media::watch(&q, &m, cancel.clone())
+                if let Err(e) = media::watch(&q, &m, cancel.clone(), history)
                     && !cancel.load(Ordering::Relaxed)
                 {
                     trace!("watch failed job={token}");

@@ -7,13 +7,16 @@ echo "Smoke test output in $dir"
 printf '[General]\nmaximized=true\nnormal=@Rect(20 30 1200 730)\n' > "$dir/window.ini"
 cargo build --features smoke
 # Keep the player independent of tools on PATH. Only the test uses ffprobe.
-timeout 30 env PATH="$dir" target/debug/qvrplay --demo
+timeout 45 env PATH="$dir" target/debug/qvrplay --demo
 for image in live replay alerts downloads calendar settings login-pl settings-pl overview; do
     test -s "$dir/$image.png"
 done
 test "$(ffprobe -v error -show_entries stream=codec_name,duration -of csv=p=0 "$dir/clip.mp4")" = h264,5.000000
 test "$(ffprobe -v error -show_entries stream=codec_name,width,height -of csv=p=0 "$dir"/QVR-1-*.png)" = png,480,270
 grep -q '"snapshot_dir":' "$dir/settings.json"
+set -- "$dir"/QVR-2-*.png
+test "$#" = 2
+cmp "$1" "$2"
 test ! -e "$dir/running.mp4" && test ! -e "$dir/queued.mp4"
 test -z "$(find "$dir" -name '.tmp*' -print)"
 grep -qx 'maximized=true' "$dir/window.ini"

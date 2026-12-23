@@ -39,6 +39,7 @@
     Timer {
         property int stage: -3
         property int zoomToken: 0
+        property double beforeStep: 0
         property string dir: OUTPUT_DIR
 
         function check(ok, label) {
@@ -337,6 +338,53 @@
                       !recordingGap(id, nextDay), "Only skip known gaps");
                 historyError = "Logs unavailable";
                 check(alertRows.some(r => r.id === id && r.detail === "Alarm recording"), "Alarm interval fallback");
+                pointerEvents.keyClick(Qt.Key_Space, Qt.NoModifier, 1);
+                beforeStep = pausedAt;
+                check(beforeStep > 0, "Pause on displayed frame");
+                snapshotDir = "";
+                firstSnapshot.options = FolderDialog.DontUseNativeDialog;
+                firstSnapshot.currentFolder = backend.folderUrl(dir);
+                snapshot(1);
+                order = [1, 2]; // cold camera needs a recording lookup while paused
+                interval = 450;
+            }
+            if (stage === 21) {
+                check(beforeStep === backend.freeze(tiles.itemAt(1).token), "No queued frame after pause");
+                check(firstSnapshot.visible && snapshotBusy, "Ask on first snapshot");
+                stepFrame(-1);
+            }
+            if (stage === 22) {
+                check(!stepJob && pausedAt === beforeStep - 100, "Previous presentation frame");
+                firstSnapshot.selectedFolder = backend.folderUrl(dir);
+                firstSnapshot.accept();
+                check(snapshotDir.length > 0, "Remember first folder");
+                Qt.callLater(() => pointerEvents.keyClick(Qt.Key_Period, Qt.NoModifier, 1));
+            }
+            if (stage === 23) {
+                check(!stepJob && pausedAt === beforeStep, "Next presentation frame");
+                snapshot(1);
+                for (let i = 0; i < 9; i++) stepFrame(-1);
+                interval = 1100;
+            }
+            if (stage === 24) {
+                check(!stepJob && pausedAt === beforeStep - 900, "Repeated frame steps");
+                check(backend.freeze(tiles.itemAt(2).token) === pausedAt, "Synchronize cold camera");
+                scene.grabToImage(r => {
+                    check(r.saveToFile(dir + "/stepping.png"), "Stepping screenshot");
+                    seek(0);
+                });
+            }
+            if (stage === 25) {
+                check(!app.start && tiles.itemAt(1).hasFrame, "Back to live");
+                pause();
+                beforeStep = pausedAt;
+                check(beforeStep > 0, "Pause live");
+                stepFrame(-1);
+            }
+            if (stage === 26) {
+                check(pausedAt < beforeStep && !stepJob, "Live previous frame");
+                pause();
+                check(!pausedAt && app.start > 0, "Resume at paused time");
                 Qt.quit();
             }
             stage++;

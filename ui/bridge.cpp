@@ -245,6 +245,34 @@ public:
     QMutexLocker lock(&m.lock);
     m.frames.insert(id, QVideoFrame());
   }
+  Q_INVOKABLE qint64 freeze(int id) {
+    // Drop any in-flight delivery and keep the exact image in the sink.
+    auto &m = mailbox();
+    {
+      QMutexLocker lock(&m.lock);
+      m.frames.remove(id);
+    }
+    const auto sink = sinks.value(id);
+    return sink ? sink->videoFrame().startTime() / 1000 : 0;
+  }
+  Q_INVOKABLE void prepareStep(int job) {
+    auto &m = mailbox();
+    QMutexLocker lock(&m.lock);
+    m.frames.insert(job, QVideoFrame());
+  }
+  Q_INVOKABLE bool finishStep(int job, int id) {
+    auto &m = mailbox();
+    QVideoFrame frame;
+    {
+      QMutexLocker lock(&m.lock);
+      frame = m.frames.take(job);
+    }
+    const auto sink = sinks.value(id);
+    if (!sink || !frame.isValid())
+      return false;
+    sink->setVideoFrame(frame);
+    return true;
+  }
   Q_INVOKABLE void detach(int id) {
     if (auto sink = sinks.take(id))
       sink->setVideoFrame({});
@@ -262,7 +290,9 @@ public:
       QVideoFrame f;
       {
         QMutexLocker lock(&m.lock);
-        f.swap(m.frames[it.key()]);
+        auto pending = m.frames.find(it.key());
+        if (pending != m.frames.end())
+          f.swap(pending.value());
       }
       if (f.isValid() && it.value())
         it.value()->setVideoFrame(f);
