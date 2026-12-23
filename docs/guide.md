@@ -6,7 +6,7 @@ Experimental Linux desktop viewer for **QNAP QVR Pro**. Rust owns the recorder c
 
 ## Run
 
-Build prerequisites on Arch Linux include Rust with Cargo, a C++17 compiler, pkgconf, qt6-base, qt6-declarative, qt6-multimedia, qt6-multimedia-ffmpeg and ffmpeg. Install the VA-API driver for your GPU. The build looks up moc with qmake6 and libraries with pkg-config. The frame buffer API requires Qt 6.8 or later.
+Build prerequisites on Arch Linux include Rust with Cargo, a C++17 compiler, pkgconf, qt6-base, qt6-declarative, qt6-multimedia, qt6-multimedia-ffmpeg and ffmpeg. For hardware decoding, install a VA-API or VDPAU driver for your GPU. The build looks up moc with qmake6 and libraries with pkg-config. The frame buffer API requires Qt 6.8 or later.
 
 ```sh
 cargo build --release --locked
@@ -32,7 +32,7 @@ Choose **Settings → General** on the login screen or in the camera window. **A
 
 **Snapshot folder** sets where the player saves PNG files. Click the camera icon on any tile or press **S** for the active camera. The player captures the full frame currently in the video sink at its original stream resolution, including during replay or pause. Zoom and player controls are excluded. A green checkmark on the source camera confirms the save. A red × indicates failure. If no folder is set, the first click captures the frame before asking where to save it. The player remembers your choice. Clear it with **×** to ask again.
 
-**Hardware acceleration** enables VA-API for live video, replay and recording previews when available. Changing it restarts visible streams at the current playhead. A paused replay picks up the change when you resume. `QVRPLAY_SOFTWARE=1` forces software decoding for the session.
+**Hardware acceleration** enables automatic decoder selection for live video, replay, frame stepping and recording previews. Changing it restarts visible streams at the current playhead. A paused replay picks up the change when you resume. `QVRPLAY_SOFTWARE=1` forces software decoding for the session.
 
 **Parallel requests** sets the recorder connection’s HTTP concurrency limit from 1 to 16, with a default of 4. Changes take effect immediately. In-flight requests can finish. Choosing a recent recorder restores its saved limit. If the recorder frequently returns HTTP 503, try 2. Playback session cleanup has first priority, followed by playback and exports, then background work. Live and replay streams release their slots after startup, so the limit does not restrict the number of tiles. HTTP 429 and 503 pause the pool. Foreground GETs retry up to twice with backoff. The debug log records slot usage, queue waits and cooldowns.
 
@@ -107,7 +107,7 @@ Follow one `ThreadId` to see the request status, numeric QVR code and first deco
 - Click cameras or drag them into the grid. Drag a tile to swap positions. Click a tile to make it the active export camera. The highlighted border identifies it.
 - Double-click a tile or use F11 to enter single-camera full screen. Escape restores the grid. Scroll over video to zoom up to 8× and drag to pan. Zoom out to rearrange.
 - When you zoom in on a fullscreen camera, a miniature in the lower right shows the entire frame. Drag the highlighted rectangle to pan or click elsewhere in the miniature to jump there. Scroll back to 1× to hide the miniature. It uses the same video frames as the main view during live viewing and replay.
-- A live tile smaller than 850 × 600 physical pixels requests stream 1. Larger or magnified tiles request stream 0. If the substream fails, the client tries the main stream. A tile reports VA-API only after actual hardware decoding. Set `QVRPLAY_SOFTWARE=1` to skip hardware initialization.
+- A live tile smaller than 850 × 600 physical pixels requests stream 1. Larger or magnified tiles request stream 0. If the substream fails, the client tries the main stream. The tile shows which decoder produced its frames.
 - Click the timeline to seek all visible cameras to a common wall-clock time. When a recording ends or skips over a gap, its tile goes black to avoid showing an outdated frame. **J** jumps back ten seconds, including from live video. **L** jumps ahead ten seconds and returns to live at the current time. Live returns to today. Dates use the desktop's local timezone and actual midnight boundaries.
 - **Space** pauses live video or replay on the displayed frame. Use **‹** and **›** or press **,** and **.** to step backward and forward. Either arrow also pauses a playing feed. The active camera determines the frame time. Other visible cameras follow that time. Press **▶** or **Space** to resume. The paused image stays visible until a newer frame arrives. The player uses buffered frames when available while it opens the recording. Within three seconds of live, playback returns to live after the short replay. **Live** goes straight to the current feed.
 - Stepping uses up to six seconds of compressed video per feed, including about 1.7 seconds of prefetch after pausing. When needed, the player requests a short recording around the cursor and decodes from a keyframe. Each of the recent and recording buffers is capped at 8 MiB per feed. Beyond the local buffer you need an available recording and replay permission. Relative live clocks use an estimated wall time, so recorded footage may differ slightly when switching from live.
@@ -125,7 +125,7 @@ Cancel an active or queued item, retry a failed or cancelled item, or open a sav
 
 Open **Alerts** on the right to see surveillance events for the timeline day, newest first. **All cameras** toggles the filter to **In grid**. Select an alert to add its camera if needed and seek all visible cameras to that time. Choose **Clip** on a card to zoom to a two-minute window and mark ten seconds before and twenty seconds after the alert. The range is limited to the selected day and the footage time up to now. Use **Export MP4** to save it. The viewer fetches 50 log entries at a time. **Load older alerts** fills in older entries and their orange timeline markers. Today’s list refreshes every ten seconds. The five-second marks indicate event times, not measured durations.
 
-Visible rows request timestamped JPEGs. Qt decodes and scales these in memory. If snapshots are unavailable, the viewer feeds recorded packets directly to libavcodec and scales the first decoded frame at or after the requested timestamp. With VA-API, only that frame is downloaded from the GPU. Alerts and timeline previews share an in-memory cache of up to 80 images, each at most 256 × 144 pixels. The player uses FFmpeg libraries in-process for playback, previews, the offline demo and MP4 export. A log entry can outlive its footage. In that case the panel shows **No preview**.
+Visible rows request timestamped JPEGs. Qt decodes and scales these in memory. If snapshots are unavailable, the viewer feeds recorded packets directly to libavcodec and scales the first decoded frame at or after the requested timestamp. With hardware decoding, only that frame is downloaded from the GPU. Alerts and timeline previews share an in-memory cache of up to 80 images, each at most 256 × 144 pixels. The player uses FFmpeg libraries in-process for playback, previews, the offline demo and MP4 export. A log entry can outlive its footage. In that case the panel shows **No preview**.
 
 Without log access the drawer lists alarm recording intervals for the grid when available. If the recorder cannot provide intervals, **Find next alarm recording** requests the first alarm-only playback frame for the active camera. Each subsequent click advances the search by at least a minute. This can skip nearby alarms or find another part of a long recording. The external event index below also works without log privileges.
 
@@ -172,13 +172,23 @@ The [QNAP developer portal](https://www.qnap.com/en/solution/qvr-developer) desc
 
 ## Video performance
 
+Linux tries **VA-API**, then **VDPAU**, then **CPU** for each stream. If a driver cannot initialize for a particular codec or profile, other tiles can still use the GPU. Windows uses **D3D11VA** when available.
+
+To test VDPAU without a recorder, run the offline H.264 demo with hardware acceleration enabled.
+
+```sh
+QVRPLAY_HWACCEL=vdpau target/release/qvrplay --demo --debug
+```
+
+Look for **VDPAU** on each tile. This setting skips VA-API and allows CPU fallback. Use `QVRPLAY_HWACCEL=vaapi` to test only VA-API, or omit the variable for automatic selection. VDPAU requires an X11 display (XWayland works on Wayland) and a compatible driver. If the tile shows **CPU**, check `vdpauinfo` for the stream's codec and profile. VDPAU transfers decoded frames through system memory for display.
+
 On Linux with Qt 6.12, an OpenGL/EGL scene graph and suitable VA-API drivers, the decoder exports surfaces as DMA-BUFs. Qt imports these as textures, avoiding a full-frame download, CPU pixel conversion and upload on each frame. This path is detected at build time using the matching Qt 6.12 private development headers. Rebuild when changing Qt versions. Set `QVRPLAY_NO_PRIVATE_QT=1` during the build to use only public Qt APIs.
 
 At runtime the viewer falls back to system memory if export or texture import fails. Qt can share the decoder's existing YUV420P, NV12 and P010 buffers by reference. For other pixel formats the player still uses FFmpeg for conversion. The software scene graph uses a CPU image fallback.
 
-- Run `target/release/qvrplay --debug` and look for `hardware=true` (VA-API decode) and `dmabuf=true` (GPU texture import) with the same job number in `qvrplay.log`.
+- Run `target/release/qvrplay --debug` and look for `backend=VA-API`, `backend=VDPAU` or `backend=CPU` in `qvrplay.log`. A `dmabuf=true` entry for the same job confirms GPU texture import.
 - For display issues try `QVRPLAY_NO_DMABUF=1 target/release/qvrplay` to keep hardware decoding with memory transfers.
-- To disable VA-API entirely, use `QVRPLAY_SOFTWARE=1 target/release/qvrplay`.
+- To disable all hardware decoding, use `QVRPLAY_SOFTWARE=1 target/release/qvrplay`.
 
 ### Repeatable GPU benchmark
 
@@ -211,4 +221,4 @@ The smoke test runs Qt offscreen with the QtTest QML module and launches the pla
 
 To test window restoration with a Wayland compositor, run `QVRPLAY_SMOKE_PLATFORM=wayland tests/smoke.sh`. The demo opens a visible window and tests returning to the maximized grid with both Escape and Exit. Leave the window focused until it closes.
 
-For a real recorder test, first verify camera enumeration and one main stream. Shrink the window to exercise the substream. Check VA-API on a supported device, then compare simultaneous replay of an identifiable event across two cameras and inspect a short exported clip. If a request fails, useful diagnostics include the QVR Pro and QTS versions, the operation, HTTP status, and redacted field names. Keep credentials, session IDs, signed media URLs, camera addresses and actual footage private.
+For a real recorder test, first verify camera enumeration and one main stream. Shrink the window to exercise the substream. Check the decoder label on a supported device, then compare simultaneous replay of an identifiable event across two cameras and inspect a short exported clip. If a request fails, useful diagnostics include the QVR Pro and QTS versions, the operation, HTTP status, and redacted field names. Keep credentials, session IDs, signed media URLs, camera addresses and actual footage private.

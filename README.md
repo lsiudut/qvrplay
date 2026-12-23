@@ -4,7 +4,7 @@ An independent desktop viewer for **QNAP QVR Pro** on Linux, with an **experimen
 
 ![Dark theme showing four live cameras with timestamps and video bitrates above a shared recording timeline](docs/live.png)
 
-Drag cameras into the grid, double-click for full screen, or scroll to zoom. QVR Play switches streams as you resize the grid. On Linux, it supports VA-API decoding and zero-copy display via DMA-BUF.
+Drag cameras into the grid, double-click for full screen, or scroll to zoom. QVR Play switches streams as you resize the grid. On Linux, it automatically selects [VA-API or VDPAU](docs/guide.md#video-performance) for decoding. Compatible VA-API systems also support zero-copy display via DMA-BUF.
 
 ## What’s new
 

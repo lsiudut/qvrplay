@@ -4124,7 +4124,7 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     text: app.softwareOnly ? app.t("QVRPLAY_SOFTWARE forces CPU decoding for this session.") :
-                          app.t("Use %1 for video decoding when available. Changing this restarts the visible streams.").arg(Qt.platform.os === "windows" ? "D3D11VA" : "VA-API")
+                          app.t("Use %1 for video decoding when available. Changing this restarts the visible streams.").arg(Qt.platform.os === "windows" ? "D3D11VA" : "VA-API / VDPAU")
                 }
 
                 RowLayout {

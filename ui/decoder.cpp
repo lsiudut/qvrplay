@@ -81,23 +81,32 @@ extern "C" bool jpeg_preview(int token, const uint8_t *bytes, int n) {
   return true;
 }
 
-#ifdef Q_OS_WIN
-static constexpr auto hardwareDevice = AV_HWDEVICE_TYPE_D3D11VA;
-static constexpr auto hardwareFormat = AV_PIX_FMT_D3D11;
-#else
-static constexpr auto hardwareDevice = AV_HWDEVICE_TYPE_VAAPI;
-static constexpr auto hardwareFormat = AV_PIX_FMT_VAAPI;
-#endif
+// Keep these values in sync with pace() in src/media.rs.
+enum class Backend : int { Cpu = 0, Vaapi = 1, Vdpau = 2, D3d11va = 3 };
+static Backend backend(int format) {
+  switch (format) {
+  case AV_PIX_FMT_VAAPI:
+    return Backend::Vaapi;
+  case AV_PIX_FMT_VDPAU:
+    return Backend::Vdpau;
+  case AV_PIX_FMT_D3D11:
+    return Backend::D3d11va;
+  default:
+    return Backend::Cpu;
+  }
+}
 
-// The serial thumbnail queue shares a device across short-lived decoders.
-static AVBufferRef *previewDevice() {
-  static const auto device = [] {
+template <AVHWDeviceType type> static AVBufferRef *device(bool shared) {
+  auto create = [] {
     AVBufferRef *ref = nullptr;
-    av_hwdevice_ctx_create(&ref, hardwareDevice, nullptr, nullptr, 0);
-    return std::shared_ptr<AVBufferRef>(
-        ref, [](AVBufferRef *p) { av_buffer_unref(&p); });
-  }();
-  return device ? av_buffer_ref(device.get()) : nullptr;
+    av_hwdevice_ctx_create(&ref, type, nullptr, nullptr, 0);
+    return ref;
+  };
+  if (!shared)
+    return create();
+  static const std::shared_ptr<AVBufferRef> cached(
+      create(), [](AVBufferRef *p) { av_buffer_unref(&p); });
+  return cached ? av_buffer_ref(cached.get()) : nullptr;
 }
 
 static QImage scalePreview(const AVFrame *f) {
@@ -119,22 +128,16 @@ static QImage scalePreview(const AVFrame *f) {
   return rows == out.height() ? out : QImage();
 }
 
-extern "C" int pace(void *, int64_t, bool);
-static AVPixelFormat choose(AVCodecContext *, const AVPixelFormat *formats) {
-  for (auto p = formats; *p != AV_PIX_FMT_NONE; p++)
-    if (*p == hardwareFormat)
-      return *p;
-  for (auto p = formats; *p != AV_PIX_FMT_NONE; p++)
-    if (!(av_pix_fmt_desc_get(*p)->flags & AV_PIX_FMT_FLAG_HWACCEL))
-      return *p;
-  return AV_PIX_FMT_NONE;
-}
+extern "C" int pace(void *, int64_t, Backend);
 struct Decoder {
 #ifdef QVRPLAY_DMABUF
   video::State imports = std::make_shared<video::ImportState>();
 #endif
   int id;
   bool accelerate;
+#ifdef Q_OS_LINUX
+  bool allowVdpau = false;
+#endif
   bool reportedMemory = false;
   void *clock;
   // A preview has no playback clock. Decode pre-roll but only transfer and
@@ -166,6 +169,57 @@ struct Decoder {
     av_frame_free(&cpu);
     avcodec_free_context(&ctx);
   }
+#ifdef Q_OS_LINUX
+  // FFmpeg can call get_format again without VA-API if the driver rejects
+  // this profile. Supply VDPAU frames here, leaving hw_device_ctx untouched
+  // after avcodec_open2. FFmpeg owns the frames until it renegotiates.
+  static bool initVdpau(AVCodecContext *ctx) {
+    auto &d = *static_cast<Decoder *>(ctx->opaque);
+    if (!d.allowVdpau || qEnvironmentVariableIsEmpty("DISPLAY"))
+      return false;
+    // One X11 connection for the wall. Each stream still has its own
+    // decoder and surface pool, including when it falls back independently.
+    auto ref = device<AV_HWDEVICE_TYPE_VDPAU>(true);
+    if (!ref)
+      return false;
+    AVBufferRef *frames = nullptr;
+    int result =
+        avcodec_get_hw_frames_parameters(ctx, ref, AV_PIX_FMT_VDPAU, &frames);
+    av_buffer_unref(&ref);
+    if (result < 0)
+      return false;
+    if (av_hwframe_ctx_init(frames) < 0) {
+      av_buffer_unref(&frames);
+      return false;
+    }
+    ctx->hw_frames_ctx = frames;
+    return true;
+  }
+#endif
+  static AVPixelFormat choose(AVCodecContext *ctx,
+                              const AVPixelFormat *formats) {
+    auto offered = [formats](AVPixelFormat format) {
+      for (auto p = formats; *p != AV_PIX_FMT_NONE; ++p)
+        if (*p == format)
+          return true;
+      return false;
+    };
+#ifdef Q_OS_WIN
+    if (ctx->hw_device_ctx && offered(AV_PIX_FMT_D3D11))
+      return AV_PIX_FMT_D3D11;
+#else
+    if (ctx->hw_device_ctx && offered(AV_PIX_FMT_VAAPI))
+      return AV_PIX_FMT_VAAPI;
+#endif
+#ifdef Q_OS_LINUX
+    if (offered(AV_PIX_FMT_VDPAU) && initVdpau(ctx))
+      return AV_PIX_FMT_VDPAU;
+#endif
+    for (auto p = formats; *p != AV_PIX_FMT_NONE; ++p)
+      if (!(av_pix_fmt_desc_get(*p)->flags & AV_PIX_FMT_FLAG_HWACCEL))
+        return *p;
+    return AV_PIX_FMT_NONE;
+  }
   bool open(AVCodecID codec, AVCodecParameters *par) {
     if (ctx)
       return ctx->codec_id == codec;
@@ -178,16 +232,22 @@ struct Decoder {
       return false;
     ctx->max_pixels = 4096 * 2304;
     ctx->thread_count = 2;
+    ctx->get_format = choose;
+    ctx->opaque = this;
     if (accelerate) {
-      if (clock)
-        av_hwdevice_ctx_create(&ctx->hw_device_ctx, hardwareDevice, nullptr,
-                               nullptr, 0);
-      else
-        ctx->hw_device_ctx = previewDevice();
-    }
-    if (ctx->hw_device_ctx) {
-      ctx->get_format = choose;
       ctx->extra_hw_frames = clock ? 8 : 0;
+      // Reuse a device across short-lived preview and frame step jobs.
+      const bool shared = !clock;
+#ifdef Q_OS_WIN
+      ctx->hw_device_ctx = device<AV_HWDEVICE_TYPE_D3D11VA>(shared);
+#else
+      const auto requested = qgetenv("QVRPLAY_HWACCEL").toLower();
+      if (requested != "vdpau")
+        ctx->hw_device_ctx = device<AV_HWDEVICE_TYPE_VAAPI>(shared);
+#ifdef Q_OS_LINUX
+      allowVdpau = requested != "vaapi";
+#endif
+#endif
     }
     return avcodec_open2(ctx, dec, nullptr) >= 0;
   }
@@ -219,18 +279,17 @@ struct Decoder {
           return false;
         continue;
       }
-      bool hw = frame->format == hardwareFormat;
       if (!clock) {
         if (!preview.isNull() || frame->best_effort_timestamp < previewAt)
           continue;
       } else {
-        int action = pace(clock, frame->best_effort_timestamp, hw);
+        int action = pace(clock, pts, backend(frame->format));
         if (action == 0)
           return false;
         if (action == 2)
           continue;
       }
-      if (!deliver(hw))
+      if (!deliver())
         return false;
     }
   }
@@ -240,11 +299,11 @@ struct Decoder {
       out.setStartTime(pts * 1000);
     present(id, std::move(out));
   }
-  bool deliver(bool hw) {
+  bool deliver() {
     AVFrame *f = frame;
-    if (hw) {
+    if (frame->hw_frames_ctx) {
 #ifdef QVRPLAY_DMABUF
-      if (imports->enabled) {
+      if (frame->format == AV_PIX_FMT_VAAPI && imports->enabled) {
         auto surface = video::importSurface(frame, imports);
         if (surface.isValid()) {
           display(std::move(surface));
@@ -316,7 +375,7 @@ extern "C" int64_t finish_step(Decoder *d) {
     return 0;
   av_frame_unref(d->frame);
   av_frame_move_ref(d->frame, d->candidate);
-  if (!d->deliver(d->frame->format == hardwareFormat))
+  if (!d->deliver())
     return 0;
   return d->frame->best_effort_timestamp;
 }

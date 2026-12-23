@@ -91,11 +91,11 @@ struct Clock {
     anchor: Option<(i64, Instant)>,
     skip_through: Option<i64>,
     label: String,
-    shown: bool,
+    backend: Option<i32>,
 }
 // Called synchronously by the native decoder on this tile's worker.
 #[unsafe(no_mangle)]
-extern "C" fn pace(clock: *mut c_void, pts: i64, hw: bool) -> i32 {
+extern "C" fn pace(clock: *mut c_void, pts: i64, backend: i32) -> i32 {
     let c = unsafe { &mut *clock.cast::<Clock>() };
     if c.skip_through.is_some_and(|last| pts <= last) {
         return if c.cancel.load(Ordering::Relaxed) {
@@ -128,7 +128,7 @@ extern "C" fn pace(clock: *mut c_void, pts: i64, hw: bool) -> i32 {
         }
         if gap && pts.saturating_sub(delay).saturating_sub(previous) >= 300 {
             emit(json!({"type":"tile","token":c.id,"gap":true}));
-            c.shown = false;
+            c.backend = None;
             gap = false;
         }
         thread::sleep(Duration::from_millis(delay.min(30) as u64));
@@ -136,15 +136,22 @@ extern "C" fn pace(clock: *mut c_void, pts: i64, hw: bool) -> i32 {
     if !c.live {
         c.skip_through = Some(pts);
     }
-    if !c.shown {
-        trace!("decoded first frame job={} hardware={hw}", c.id);
-        let backend = match (hw, cfg!(windows)) {
-            (false, _) => "CPU",
-            (true, true) => "D3D11VA",
-            (true, false) => "VA-API",
+    if c.backend != Some(backend) {
+        // Backend values are shared with ui/decoder.cpp. Only label a device
+        // after it actually returned a decoded frame.
+        let name = match backend {
+            1 => "VA-API",
+            2 => "VDPAU",
+            3 => "D3D11VA",
+            _ => "CPU",
         };
-        emit(json!({"type":"tile","token":c.id,"label":format!("{}  ·  {backend}", c.label)}));
-        c.shown = true;
+        trace!(
+            "decoded first frame job={} hardware={} backend={name}",
+            c.id,
+            backend != 0
+        );
+        emit(json!({"type":"tile","token":c.id,"label":format!("{}  ·  {name}", c.label)}));
+        c.backend = Some(backend);
     }
     1
 }
@@ -194,7 +201,7 @@ pub fn watch(
         anchor: None,
         skip_through: None,
         label: "Replay".into(),
-        shown: false,
+        backend: None,
     };
     #[cfg(feature = "smoke")]
     if c.live && *crate::demo::ENABLED && std::env::var_os("QVRPLAY_BENCH").is_some() {
@@ -220,12 +227,12 @@ pub fn watch(
             }
             c.label = if stream == 1 { "Sub" } else { "Main" }.into();
             c.anchor = None;
-            c.shown = false;
+            c.backend = None;
             trace!("live stream={stream}");
             if !*crate::demo::ENABLED {
                 match direct(q, id, stream, &mut c) {
                     Ok(()) => return Ok(()),
-                    Err(e) if c.shown => return Err(e),
+                    Err(e) if c.backend.is_some() => return Err(e),
                     Err(e) => {
                         if c.cancel.load(Ordering::Relaxed) {
                             return Ok(());
@@ -332,11 +339,11 @@ pub fn watch(
         }
         from = until;
     }
-    if from >= end && c.shown {
+    if from >= end && c.backend.is_some() {
         // The UI switches all tiles to live at this boundary.
         return Ok(());
     }
-    bail!(if c.shown {
+    bail!(if c.backend.is_some() {
         "End of recording"
     } else {
         "No frames at this time"
@@ -351,7 +358,7 @@ fn direct(q: &Qvr, id: &str, stream: u8, c: &mut Clock) -> Result<()> {
     let mut offset = None;
     while !c.cancel.load(Ordering::Relaxed) {
         ensure!(
-            c.shown || began.elapsed() < Duration::from_secs(12),
+            c.backend.is_some() || began.elapsed() < Duration::from_secs(12),
             "Direct stream timed out before decoding video"
         );
         let Some(mut f) = packets.read(&mut reader)? else {
@@ -403,7 +410,7 @@ fn live(q: &Qvr, id: &str, stream: u8, c: &mut Clock) -> Result<()> {
                 "Cannot decode live segment"
             );
             ensure!(
-                c.shown || began.elapsed() < Duration::from_secs(15),
+                c.backend.is_some() || began.elapsed() < Duration::from_secs(15),
                 "HLS packets arrived but no video was decoded"
             );
             last = Some(seq);
@@ -413,4 +420,33 @@ fn live(q: &Qvr, id: &str, stream: u8, c: &mut Clock) -> Result<()> {
         thread::sleep(Duration::from_millis(350));
     }
     Ok(())
+}
+
+#[test]
+fn decoding_previews_survives_unsupported_hardware_profiles() {
+    use crate::mux::{self, Container};
+    use std::io::Cursor;
+
+    // Exercise both codecs on the shared preview device. A driver may
+    // support only one of them, or the host may have no GPU at all.
+    for (hevc, video) in [
+        (false, include_bytes!("../assets/demo.h264").as_slice()),
+        (true, include_bytes!("../tests/sample.hevc").as_slice()),
+    ] {
+        let mut segment = Cursor::new(Vec::new());
+        let mut source = Some(video.to_vec());
+        mux::write(&mut segment, Container::TransportStream, hevc, 10, || {
+            Ok(source.take())
+        })
+        .unwrap();
+        let data = segment.into_inner();
+        for hardware in [false, crate::settings::hardware_enabled()] {
+            let d = Decoder(unsafe { create_preview(-2, hardware, 0) });
+            assert!(unsafe { transport_stream(d.0, data.as_ptr(), data.len() as i32) });
+            assert!(
+                unsafe { finish_preview(d.0) },
+                "hevc={hevc} hardware={hardware}"
+            );
+        }
+    }
 }
