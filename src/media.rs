@@ -89,6 +89,7 @@ struct Clock {
     cancel: Cancel,
     live: bool,
     anchor: Option<(i64, Instant)>,
+    skip_through: Option<i64>,
     label: String,
     shown: bool,
 }
@@ -96,6 +97,13 @@ struct Clock {
 #[unsafe(no_mangle)]
 extern "C" fn pace(clock: *mut c_void, pts: i64, hw: bool) -> i32 {
     let c = unsafe { &mut *clock.cast::<Clock>() };
+    if c.skip_through.is_some_and(|last| pts <= last) {
+        return if c.cancel.load(Ordering::Relaxed) {
+            0
+        } else {
+            2
+        };
+    }
     let (base, t0) = *c.anchor.get_or_insert_with(|| (pts, Instant::now()));
     loop {
         if c.cancel.load(Ordering::Relaxed) {
@@ -116,6 +124,9 @@ extern "C" fn pace(clock: *mut c_void, pts: i64, hw: bool) -> i32 {
         }
         thread::sleep(Duration::from_millis(delay.min(30) as u64));
     }
+    if !c.live {
+        c.skip_through = Some(pts);
+    }
     if !c.shown {
         trace!("decoded first frame job={} hardware={hw}", c.id);
         emit(
@@ -134,7 +145,32 @@ fn decoder(clock: &mut Clock) -> Decoder {
         )
     })
 }
-pub fn watch(q: &Qvr, msg: &Value, cancel: Cancel, history: Arc<step::History>) -> Result<()> {
+// A paused live feed may use a different stream or codec from the recording.
+// Decode its buffered frames independently while the recorder opens replay.
+fn bridge_resume(c: &mut Clock, packets: &[Arc<crate::qvr::Frame>], through: i64) {
+    let d = decoder(c);
+    for f in packets {
+        if f.stamp > through {
+            break;
+        }
+        if c.cancel.load(Ordering::Relaxed)
+            || !unsafe {
+                frame_packet(d.0, f.bytes.as_ptr(), f.bytes.len() as i32, f.stamp, f.hevc)
+            }
+        {
+            return;
+        }
+    }
+    unsafe { frame_packet(d.0, std::ptr::null(), 0, 0, false) };
+}
+
+pub fn watch(
+    q: &Qvr,
+    msg: &Value,
+    cancel: Cancel,
+    history: Arc<step::History>,
+    previous: Option<Arc<step::History>>,
+) -> Result<()> {
     let id = msg["id"].as_str().context("Camera missing")?;
     let token = msg["token"].as_i64().unwrap_or_default() as i32;
     let start = msg["start"].as_i64().unwrap_or_default();
@@ -144,6 +180,7 @@ pub fn watch(q: &Qvr, msg: &Value, cancel: Cancel, history: Arc<step::History>) 
         cancel,
         live: start == 0,
         anchor: None,
+        skip_through: None,
         label: "Replay".into(),
         shown: false,
     };
@@ -203,13 +240,41 @@ pub fn watch(q: &Qvr, msg: &Value, cancel: Cancel, history: Arc<step::History>) 
     let mut from = start;
     let end = msg["end"].as_i64().context("Missing end time")?;
     let fps = msg["fps"].as_i64().unwrap_or(25).max(1);
+    let mut resume = previous;
     while from < end && !c.cancel.load(Ordering::Relaxed) {
-        // Each session can start at the preceding keyframe. Decode that
-        // pre-roll even if its timestamps overlap the previous session.
-        let d = decoder(&mut c);
-        let until = (from + 30_000).min(end);
+        // Today's recording grows while we play. Re-evaluate the upper
+        // bound for each session, never asking the NAS for future data.
+        let until = (from + 30_000).min(end).min(now());
+        if until <= from || (from > start && until < end && until - from < 1000) {
+            break;
+        }
         trace!("replay interval_ms={}", until - from);
-        let mut a = q.archive(id, from, until, &c.cancel)?;
+        let mut a = if let Some(old) = resume.take() {
+            c.skip_through = Some(start);
+            let packets = c.history.resume_from(&old, start);
+            drop(old);
+            let cancel = c.cancel.clone();
+            let open = || match q.archive(id, start - 1000, until, &cancel) {
+                Err(e) if e.downcast_ref::<u32>() == Some(&0x93010204) => {
+                    q.archive(id, start, until, &cancel)
+                }
+                result => result,
+            };
+            if packets.is_empty() {
+                open()?
+            } else {
+                thread::scope(|scope| {
+                    let pending = scope.spawn(open);
+                    bridge_resume(&mut c, &packets, until.min(start + 750));
+                    pending.join().expect("replay worker panicked")
+                })?
+            }
+        } else {
+            q.archive(id, from, until, &c.cancel)?
+        };
+        // Decode overlapping keyframe pre-roll; pace() only presents frames
+        // newer than the last one shown from the buffer or preceding session.
+        let d = decoder(&mut c);
         let mut count = 0;
         while let Some(crate::qvr::Frame { stamp, bytes, hevc }) = a.next()? {
             if c.cancel.load(Ordering::Relaxed) {
@@ -254,6 +319,10 @@ pub fn watch(q: &Qvr, msg: &Value, cancel: Cancel, history: Arc<step::History>) 
             frame_packet(d.0, std::ptr::null(), 0, 0, false);
         }
         from = until;
+    }
+    if from >= end && c.shown {
+        // The UI switches all tiles to live at this boundary.
+        return Ok(());
     }
     bail!(if c.shown {
         "End of recording"

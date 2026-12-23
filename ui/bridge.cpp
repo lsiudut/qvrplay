@@ -245,6 +245,19 @@ public:
     QMutexLocker lock(&m.lock);
     m.frames.insert(id, QVideoFrame());
   }
+  // Change generation without clearing the picture held by VideoOutput.
+  Q_INVOKABLE void replaceStream(int previous, int id) {
+    auto sink = sinks.take(previous);
+    auto &m = mailbox();
+    QMutexLocker lock(&m.lock);
+    m.frames.remove(previous);
+    sinks.insert(id, sink);
+    m.frames.insert(id, QVideoFrame());
+  }
+  Q_INVOKABLE qint64 frameTime(int id) const {
+    const auto sink = sinks.value(id);
+    return sink ? sink->videoFrame().startTime() / 1000 : 0;
+  }
   Q_INVOKABLE qint64 freeze(int id) {
     // Drop any in-flight delivery and keep the exact image in the sink.
     auto &m = mailbox();
@@ -252,8 +265,7 @@ public:
       QMutexLocker lock(&m.lock);
       m.frames.remove(id);
     }
-    const auto sink = sinks.value(id);
-    return sink ? sink->videoFrame().startTime() / 1000 : 0;
+    return frameTime(id);
   }
   Q_INVOKABLE void prepareStep(int job) {
     auto &m = mailbox();

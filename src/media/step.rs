@@ -77,6 +77,22 @@ pub struct History {
 }
 
 impl History {
+    // Keep a decodable prefix available for immediate playback and for a
+    // second pause while the replacement recording is still opening.
+    pub(super) fn resume_from(&self, previous: &History, at: i64) -> Vec<Arc<Frame>> {
+        for buffer in [&previous.recent, &previous.archive] {
+            let packets = buffer.lock().unwrap().packets_from_keyframe(at, 1);
+            if packets.iter().any(|f| f.stamp > at) {
+                let mut saved = self.archive.lock().unwrap();
+                for f in &packets {
+                    saved.push(f.clone());
+                }
+                return packets;
+            }
+        }
+        vec![]
+    }
+
     pub(super) fn remember(&self, frame: Frame) -> Arc<Frame> {
         let frame = Arc::new(frame);
         self.recent.lock().unwrap().push(frame.clone());
@@ -232,6 +248,25 @@ mod tests {
             hevc,
             bytes: vec![0, 0, 0, 1, nal, 1],
         })
+    }
+
+    #[test]
+    fn resume_uses_a_decodable_window_with_forward_frames() {
+        let old = History::default();
+        let new = History::default();
+        old.recent.lock().unwrap().push(packet(100, 0x65, false));
+        assert!(new.resume_from(&old, 100).is_empty());
+        for (t, nal) in [(0, 0x65), (100, 0x41), (180, 0x41)] {
+            old.archive.lock().unwrap().push(packet(t, nal, false));
+        }
+        let packets = new.resume_from(&old, 100);
+        assert_eq!(packets.len(), 3);
+        assert_eq!(packets[0].stamp, 0);
+        assert!(Arc::ptr_eq(
+            &packets[2],
+            &new.archive.lock().unwrap().packets[2]
+        ));
+        assert!(History::default().resume_from(&new, 180).is_empty());
     }
 
     #[test]

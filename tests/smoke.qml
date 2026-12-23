@@ -25,6 +25,23 @@
         }
     }
 
+    // Sample the actual video sink through the handoff, including the
+    // interval where replay is decoding the preceding keyframe.
+    Timer {
+        id: continuity
+        property double last: 0
+        interval: 16
+        repeat: true
+        onTriggered: {
+            const stamp = backend.frameTime(tiles.itemAt(1).token);
+            if (stamp < last) {
+                console.error("FAIL blank or backwards frame on resume");
+                Qt.exit(2);
+            }
+            last = stamp;
+        }
+    }
+
     property bool sawProgress: false
     Connections {
         function onEventReady(data) {
@@ -41,6 +58,12 @@
         property int zoomToken: 0
         property double beforeStep: 0
         property string dir: OUTPUT_DIR
+
+        function clickReview(i) {
+            const button = review.children[i];
+            check(button.visible && button.enabled, "Playback button always available");
+            pointerEvents.mouseClick(button, button.width / 2, button.height / 2, Qt.LeftButton, Qt.NoModifier, 1);
+        }
 
         function check(ok, label) {
             if (!ok) {
@@ -371,20 +394,41 @@
                 check(backend.freeze(tiles.itemAt(2).token) === pausedAt, "Synchronize cold camera");
                 scene.grabToImage(r => {
                     check(r.saveToFile(dir + "/stepping.png"), "Stepping screenshot");
-                    seek(0);
+                    continuity.last = pausedAt;
+                    clickReview(1);
+                    check(!pausedAt && backend.frameTime(tiles.itemAt(1).token) === continuity.last,
+                          "Resume retains paused picture");
+                    continuity.start();
                 });
             }
             if (stage === 25) {
-                check(!app.start && tiles.itemAt(1).hasFrame, "Back to live");
-                pause();
+                continuity.stop();
+                check(continuity.last > beforeStep && tiles.itemAt(1).mode.startsWith("Replay"),
+                      "Replay advances beyond buffered frames");
+                check(Math.abs(review.x + review.width / 2 - review.parent.width / 2) < 2, "Centered controls");
+                clickReview(2);
                 beforeStep = pausedAt;
-                check(beforeStep > 0, "Pause live");
-                stepFrame(-1);
+                check(beforeStep > 0, "Next pauses playing recording");
             }
             if (stage === 26) {
+                check(pausedAt === beforeStep + 100 && !stepJob, "Next from playing recording");
+                seek(0);
+            }
+            if (stage === 27) {
+                check(!app.start && tiles.itemAt(1).hasFrame, "Back to live");
+                clickReview(0);
+                beforeStep = pausedAt;
+                check(beforeStep > 0, "Previous pauses live");
+            }
+            if (stage === 28) {
                 check(pausedAt < beforeStep && !stepJob, "Live previous frame");
+                const held = pausedAt;
                 pause();
-                check(!pausedAt && app.start > 0, "Resume at paused time");
+                check(!pausedAt && app.start === held && backend.frameTime(tiles.itemAt(1).token) === held,
+                      "Resume at paused time");
+            }
+            if (stage === 29) {
+                check(backend.frameTime(tiles.itemAt(1).token) > beforeStep, "Live resume advances");
                 Qt.quit();
             }
             stage++;

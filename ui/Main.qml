@@ -96,6 +96,9 @@ ApplicationWindow {
     property double nextDay: midnight(day, 1)
     property double start: 0
     property double epoch: 0
+    // At the live edge another tiny replay session every few frames would
+    // overload the recorder. Play out this short interval, then rejoin live.
+    readonly property double replayEnd: start && epoch - start < 3000 ? Math.min(epoch, nextDay) : nextDay
     property double pausedAt: 0
     property int stepJob: 0
     property int pendingSteps: 0
@@ -557,7 +560,7 @@ ApplicationWindow {
 
     function pause() {
         if (pausedAt) {
-            seek(pausedAt);
+            seek(pausedAt, true);
             return;
         }
         const selected = tiles.itemAt(active);
@@ -633,7 +636,7 @@ ApplicationWindow {
         }
     }
 
-    function seek(t) {
+    function seek(t, seamless = false) {
         if (t > Date.now()) {
             toast("Choose a time in the past");
             return ;
@@ -646,10 +649,17 @@ ApplicationWindow {
         pendingSteps = 0;
         start = Math.floor(t);
         epoch = Date.now();
-        revision++;
         if (!t)
             day = midnight(Date.now(), 0);
-
+        if (seamless) {
+            for (let i of order) {
+                const tile = tiles.itemAt(i);
+                if (tile?.watching)
+                    tile.refresh(true);
+            }
+        } else {
+            revision++;
+        }
     }
 
     function stopScan() {
@@ -946,8 +956,8 @@ ApplicationWindow {
             if (!app.start && day === midnight(was, 0) && now >= nextDay)
                 day = midnight(now, 0);
 
-            if (app.start && !pausedAt && position >= Math.min(nextDay, now))
-                seek(0);
+            if (app.start && !pausedAt && position >= Math.min(replayEnd, now))
+                seek(0, true);
 
         }
     }
@@ -1662,28 +1672,37 @@ ApplicationWindow {
                         }
                     }
 
-                    function refresh() {
+                    function refresh(seamless = false) {
+                        restart.stop();
                         if (pausedAt && watching) {
                             if (!stepToken)
                                 requestFrame(pausedAt, 0);
                             return;
                         }
-                        stop();
-                        if (!watching)
-                            return ;
-
-                        token = ++serial;
-                        backend.attach(token, video.videoSink);
-                        status = "Connecting…";
+                        const previous = seamless && watching && hasFrame ? token : 0;
+                        if (previous) {
+                            endPrefetch.stop();
+                            token = ++serial;
+                            backend.replaceStream(previous, token);
+                            status = "";
+                        } else {
+                            stop();
+                            if (!watching)
+                                return;
+                            token = ++serial;
+                            backend.attach(token, video.videoSink);
+                            status = "Connecting…";
+                        }
                         mode = "";
                         send({
                             "op": "watch",
                             "token": token,
+                            "previous": previous,
                             "id": modelData.id,
                             "sub": sub,
                             "start": start ? Math.floor(position) : 0,
                             "epoch": Math.max(now, epoch),
-                            "end": Math.min(nextDay, Date.now()),
+                            "end": replayEnd,
                             "fps": modelData.fps
                         });
                     }
@@ -1985,24 +2004,25 @@ ApplicationWindow {
             anchors.bottomMargin: 20
             radius: 9
             color: "#cc101721"
-            width: fullReview.width + 16
+            width: fullReview.width + (app.start ? 252 : 16)
             height: 50
-            Row {
+            ReviewControls {
                 id: fullReview
                 anchors.centerIn: parent
-                spacing: 10
-                ReviewControls {}
-                Txt {
-                    visible: !!pausedAt
-                    height: 34
-                    font.family: "monospace"
-                    text: Qt.formatDateTime(new Date(pausedAt), "HH:mm:ss.zzz")
-                }
-                Action {
-                    visible: !!app.start
-                    text: app.t("●  Live")
-                    onClicked: app.seek(0)
-                }
+            }
+            Txt {
+                visible: !!app.start
+                anchors.centerIn: parent
+                anchors.horizontalCenterOffset: -(fullReview.width / 2 + 63)
+                font.family: "monospace"
+                text: pausedAt ? Qt.formatDateTime(new Date(pausedAt), "HH:mm:ss.zzz") : time(position)
+            }
+            Action {
+                visible: !!app.start
+                anchors.centerIn: parent
+                anchors.horizontalCenterOffset: fullReview.width / 2 + 63
+                text: app.t("●  Live")
+                onClicked: app.seek(0)
             }
         }
 
@@ -2376,40 +2396,47 @@ ApplicationWindow {
                 y: 12
                 spacing: 10
 
-                Action {
-                    text: date(day) + "  ▴"
-                    onClicked: dates.open()
-                }
-
-                Action {
-                    text: app.t("●  Live")
-                    primary: !start && day === midnight(now, 0)
-                    onClicked: {
-                        seek(0);
-                        bar.resetView();
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 0
+                    spacing: 10
+                    Action {
+                        text: date(day) + "  ▴"
+                        onClicked: dates.open()
+                    }
+                    Action {
+                        text: app.t("●  Live")
+                        primary: !start && day === midnight(now, 0)
+                        onClicked: {
+                            seek(0);
+                            bar.resetView();
+                        }
+                    }
+                    Caption {
+                        text: markOut > markIn ? time(markIn) + " – " + time(markOut) : active >= 0 ? cameras[active].name : ""
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
                     }
                 }
 
-                ReviewControls {}
+                ReviewControls { id: review }
 
-                Txt {
-                    text: pausedAt ? Qt.formatDateTime(new Date(pausedAt), "HH:mm:ss.zzz") : time(position)
-                    font.family: "monospace"
-                    font.pixelSize: 17
-                }
-
-                Caption {
-                    text: markOut > markIn ? time(markIn) + " – " + time(markOut) : active >= 0 ? cameras[active].name : ""
+                RowLayout {
                     Layout.fillWidth: true
-                    elide: Text.ElideRight
+                    Layout.preferredWidth: 0
+                    spacing: 10
+                    Txt {
+                        text: pausedAt ? Qt.formatDateTime(new Date(pausedAt), "HH:mm:ss.zzz") : time(position)
+                        font.family: "monospace"
+                        font.pixelSize: 17
+                        Layout.fillWidth: true
+                    }
+                    Action {
+                        text: app.t("Export MP4")
+                        enabled: active >= 0 && markOut > markIn
+                        onClicked: save.open()
+                    }
                 }
-
-                Action {
-                    text: app.t("Export MP4")
-                    enabled: active >= 0 && markOut > markIn
-                    onClicked: save.open()
-                }
-
             }
 
             Canvas {
@@ -2939,33 +2966,57 @@ ApplicationWindow {
 
     }
 
+    component FrameButton: Action {
+        required property int direction
+        implicitWidth: 34
+        padding: 0
+        Accessible.name: direction < 0 ? app.t("Previous frame") : app.t("Next frame")
+        ToolTip.visible: hovered
+        ToolTip.text: Accessible.name + (direction < 0 ? "  (,)" : "  (.)")
+        contentItem: Txt {
+            text: parent.direction < 0 ? "‹" : "›"
+            horizontalAlignment: Text.AlignHCenter
+            font.pixelSize: 24
+        }
+        onClicked: app.stepFrame(direction)
+    }
+
     component ReviewControls: Row {
         spacing: 4
         enabled: app.active >= 0
+        FrameButton { direction: -1 }
         Action {
-            text: "‹"
-            visible: !!app.pausedAt
-            implicitWidth: 32
+            implicitWidth: 44
             padding: 0
-            Accessible.name: app.t("Previous frame")
+            primary: !!app.pausedAt
+            Accessible.name: primary ? app.t("Resume") : app.t("Pause")
             ToolTip.visible: hovered
-            ToolTip.text: app.t("Previous frame") + "  (,)"
-            onClicked: app.stepFrame(-1)
-        }
-        Action {
-            text: app.pausedAt ? app.t("Resume") : app.t("Pause")
+            ToolTip.text: Accessible.name
             onClicked: app.pause()
+            contentItem: Canvas {
+                property bool play: !!app.pausedAt
+                onPlayChanged: requestPaint()
+                onPaint: {
+                    const c = getContext("2d");
+                    c.reset();
+                    c.translate(width / 2, height / 2);
+                    if (play) {
+                        c.fillStyle = "#072b28";
+                        c.beginPath();
+                        c.moveTo(-5, -8);
+                        c.lineTo(8, 0);
+                        c.lineTo(-5, 8);
+                        c.closePath();
+                        c.fill();
+                    } else {
+                        c.fillStyle = app.ink;
+                        c.fillRect(-6, -7, 4, 14);
+                        c.fillRect(2, -7, 4, 14);
+                    }
+                }
+            }
         }
-        Action {
-            text: "›"
-            visible: !!app.pausedAt
-            implicitWidth: 32
-            padding: 0
-            Accessible.name: app.t("Next frame")
-            ToolTip.visible: hovered
-            ToolTip.text: app.t("Next frame") + "  (.)"
-            onClicked: app.stepFrame(1)
-        }
+        FrameButton { direction: 1 }
     }
 
     component SettingsPanel: Popup {

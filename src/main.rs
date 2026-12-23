@@ -158,12 +158,18 @@ extern "C" fn request(s: *const c_char) {
         }
         "watch" => {
             let Some(q) = state.q.clone() else { return };
+            let previous = m["previous"].as_i64().filter(|&id| id > 0).and_then(|id| {
+                if let Some(worker) = state.jobs.remove(&id) {
+                    worker.store(true, Ordering::Relaxed);
+                }
+                state.histories.remove(&id)
+            });
             let cancel = Cancel::default();
             let history = state.histories.entry(token).or_default().clone();
             state.jobs.insert(token, cancel.clone());
             thread::spawn(move || {
                 trace!("watch job={token}");
-                if let Err(e) = media::watch(&q, &m, cancel.clone(), history)
+                if let Err(e) = media::watch(&q, &m, cancel.clone(), history, previous)
                     && !cancel.load(Ordering::Relaxed)
                 {
                     trace!("watch failed job={token}");
