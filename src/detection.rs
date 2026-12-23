@@ -13,7 +13,8 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-const RUNTIME: &str = "YOLO needs ONNX Runtime 1.20 or newer. See the user guide.";
+const RUNTIME: &str = "Cannot initialize ONNX Runtime. See terminal output for details.";
+const LOAD: &str = "Cannot load ONNX Runtime 1.20+. See terminal output for details.";
 const MODEL: &str = "Cannot open the YOLO model. Check the file in Settings.";
 const FORMAT: &str = "Unsupported model. Choose a YOLO detection model exported as FP32 ONNX.";
 const FRAME: &str = "YOLO could not read this video frame.";
@@ -94,20 +95,60 @@ fn runtime() -> Result<&'static ort::environment::Environment> {
     if let Some(env) = ENV.get() {
         return Ok(env);
     }
-    let override_path = std::env::var_os("ORT_DYLIB_PATH").map(PathBuf::from);
+    let env = load_runtime()?
+        .with_telemetry(false)
+        .build()
+        .map_err(runtime_error)?;
+    Ok(ENV.get_or_init(|| env))
+}
+
+fn runtime_error(error: impl std::fmt::Display) -> &'static str {
+    eprintln!("ONNX Runtime initialization failed: {error}");
+    RUNTIME
+}
+
+fn load_runtime() -> Result<ort::environment::EnvironmentBuilder> {
+    let absolute = |name| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
     #[cfg(windows)]
     let default = std::env::current_exe()
-        .map_err(|_| RUNTIME)?
+        .map_err(runtime_error)?
         .with_file_name("onnxruntime.dll");
     #[cfg(not(windows))]
     let default = PathBuf::from("libonnxruntime.so");
-    let path = override_path.filter(|p| p.is_absolute()).unwrap_or(default);
-    let env = ort::init_from(path)
-        .map_err(|_| RUNTIME)?
-        .with_telemetry(false)
-        .build()
-        .map_err(|_| RUNTIME)?;
-    Ok(ENV.get_or_init(|| env))
+
+    // A successful init_from pins the library process-wide. Only retry
+    // loader failures, never mix providers after environment creation.
+    let candidates = [
+        ("override", absolute("ORT_DYLIB_PATH")),
+        #[cfg(target_os = "linux")]
+        ("bundled", absolute("QVRPLAY_BUNDLED_ORT")),
+        ("default", Some(default)),
+    ];
+    for (source, path) in candidates {
+        let Some(path) = path else { continue };
+        match ort::init_from(path) {
+            Ok(builder) => {
+                trace!("ONNX Runtime loaded source={source}");
+                return Ok(builder);
+            }
+            Err(error) => {
+                // Loader errors may include local paths. Keep them out of shared logs.
+                if let ort::LoadDynamicError::Dlopen { error: loader, .. } = &error
+                    && let Some(reason) = std::error::Error::source(loader)
+                {
+                    eprintln!("ONNX Runtime ({source}): {error}: {reason}");
+                } else {
+                    eprintln!("ONNX Runtime ({source}): {error}");
+                }
+                trace!("ONNX Runtime load failed source={source}");
+            }
+        }
+    }
+    Err(LOAD)
 }
 
 pub fn check_export(path: &Path, size: usize) -> Result<()> {
@@ -133,11 +174,11 @@ impl Detector {
             return Err(MODEL);
         }
         let session = Session::builder(runtime()?)
-            .map_err(|_| RUNTIME)?
+            .map_err(runtime_error)?
             .with_intra_threads(2)
-            .map_err(|_| RUNTIME)?
+            .map_err(runtime_error)?
             .with_intra_op_spinning(false)
-            .map_err(|_| RUNTIME)?
+            .map_err(runtime_error)?
             .commit_from_file(path)
             .map_err(|_| MODEL)?;
         if session.inputs().len() != 1 || session.outputs().len() != 1 {
@@ -385,6 +426,20 @@ fn decode(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires an extracted AppImage"]
+    fn bundled_runtime() {
+        let library =
+            std::fs::canonicalize(std::env::var_os("QVRPLAY_BUNDLED_ORT").unwrap()).unwrap();
+        Session::builder(runtime().unwrap()).unwrap();
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        assert!(
+            maps.lines()
+                .any(|line| line.ends_with(library.to_str().unwrap()))
+        );
+    }
 
     #[test]
     #[ignore = "set QVRPLAY_TEST_MODEL to a trusted local YOLO ONNX file"]

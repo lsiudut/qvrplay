@@ -48,14 +48,16 @@ Open **Settings → Appearance** on either window. Choose **Dark** or **Light** 
 
 ## Local object detection
 
-Right-click a live or replay tile to expand it, save a snapshot, pause or resume the grid, reset zoom, close the camera or switch YOLO on and off for that camera. Detection starts off. It needs two local files, a runtime library and your chosen model. Neither is included in the player.
+Right-click a live or replay tile to expand it, save a snapshot, pause or resume the grid, reset zoom, close the camera or switch YOLO on and off for that camera. Detection starts off. The Linux AppImage includes the CPU runtime. All builds need a model you choose.
 
-1. Install the CPU version of [ONNX Runtime](https://github.com/microsoft/onnxruntime/releases) 1.20 or newer. On Linux, install your distribution’s package providing `libonnxruntime.so` or set `ORT_DYLIB_PATH` to the absolute path of the library. On Windows x64, put `onnxruntime.dll` from the official Windows x64 package beside `qvrplay.exe`.
+1. **AppImage users can skip to step 2.** For other builds, install the CPU version of [ONNX Runtime](https://github.com/microsoft/onnxruntime/releases) 1.20 or newer. On Linux, install your distribution’s package providing `libonnxruntime.so` or set `ORT_DYLIB_PATH` to the absolute path of the library. On Windows x64, put `onnxruntime.dll` from the official Windows x64 package beside `qvrplay.exe`.
 2. In **Settings → YOLO**, choose a trusted **.onnx** object detection model. Start with a small model such as YOLOv8n or YOLO11n. You can [download one in the player](#download-a-yolo-model) or [export your own weights](https://docs.ultralytics.com/integrations/onnx/).
 3. Keep the **40%** minimum confidence or raise it to reduce false positives. Leave **Object labels** blank to see all classes. For a narrower selection, enter comma-separated labels from the model, for example `person, bicycle, car, truck, dog, cat`. Matching ignores case. A model without label metadata displays numeric IDs such as `#0`.
 4. Choose **Apply**, then right-click a tile and select **Enable YOLO**. The YOLO badge shows how many objects passed the filters. **Disable YOLO** stops sampling that feed. Closing a camera clears its selection. The model path and filters are saved, and each new session starts with detection off.
 
 ![YOLO enabled on two synthetic feeds, with a vehicle detected at the loading bay](detection.png)
+
+For a custom runtime, set `ORT_DYLIB_PATH` to an absolute library path before starting the player. If loading fails, the AppImage tries its bundled copy and then the system library. Run from a terminal to see loader errors, including any missing dependencies. With `--debug`, look for `ONNX Runtime loaded source=` in `qvrplay.log` to check whether the override, bundled or default runtime was selected. Restart the player to change runtimes.
 
 Detection runs locally on the CPU. One worker samples up to about two frames per second per enabled, visible camera. Slower models and more cameras reduce the rate. A paused image is analyzed once and stepping requests a fresh analysis. Boxes can lag moving objects or miss brief events. They follow zoom and pan and stay out of PNG snapshots and MP4 exports.
 

@@ -5,7 +5,7 @@ The two files under `.github/workflows/` run independently. Each asks GitHub for
 | Workflow | What it checks | Download |
 | --- | --- | --- |
 | [Android preview](../.github/workflows/android.yml) | Gradle unit tests, lint, APK signature and presence of the ARM64 Rust library | `qvrplay-android-arm64` |
-| [Linux AppImage](../.github/workflows/linux.yml) | Rust tests, desktop entry and four-camera offline playback from the extracted AppImage | `qvrplay-linux-x86_64` |
+| [Linux AppImage](../.github/workflows/linux.yml) | Rust tests, desktop entry, four-camera playback and bundled ONNX Runtime initialization | `qvrplay-linux-x86_64` |
 
 ## Run and inspect a build
 
@@ -40,7 +40,9 @@ ls -lh "$work/out"
 
 The GitHub runner uses Docker with the same container recipe. [build.sh](appimage/build.sh) checks downloaded archives against [sources.txt](appimage/sources.txt), builds FFmpeg and links QVR Play. [package.sh](appimage/package.sh) assembles the image and checks playback without a recorder.
 
-The Linux preview targets Debian 12 or newer compatible desktops with glibc 2.36+, system graphics drivers, fonts, X11 or Wayland and PulseAudio client libraries. The image bundles the official Qt 6.12.1 Linux SDK runtime libraries and a matching FFmpeg 9.0.3 build with VA-API and VDPAU decoding. ONNX Runtime and models are separate downloads.
+The Linux preview targets Debian 12 or newer compatible desktops with glibc 2.36+, system graphics drivers, fonts, X11 or Wayland and PulseAudio client libraries. The image bundles the official Qt 6.12.1 Linux SDK runtime libraries and a matching FFmpeg 9.0.3 build with VA-API and VDPAU decoding. The AppImage also includes Microsoft's ONNX Runtime 1.32.0 CPU build and its license notices. Models remain optional downloads. See [local object detection](../docs/guide.md#local-object-detection) for runtime overrides.
+
+The package test starts a session builder through the extracted launcher and checks that the process mapped the bundled runtime. To also run inference locally, mount a trusted YOLO model into the builder and set `QVRPLAY_TEST_MODEL` to its path inside the container. The test model stays outside the AppImage.
 
 ### Verify DMA-BUF display
 

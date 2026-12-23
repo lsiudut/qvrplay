@@ -18,4 +18,5 @@ for dir in /usr/lib/x86_64-linux-gnu /usr/lib64 /usr/lib; do
     fi
 done
 export LD_LIBRARY_PATH="$LD_LIBRARY_PATH${va:+:$va}${vdpau:+:$vdpau}"
+export QVRPLAY_BUNDLED_ORT="$root/lib/onnxruntime/libonnxruntime.so"
 exec "$root/bin/qvrplay" "$@"

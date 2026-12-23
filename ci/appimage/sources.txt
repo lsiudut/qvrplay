@@ -8,3 +8,4 @@ ca9648b3add91f598ae8fecdddc18d8e58adc210efff22fd14a3ed39664aa7da ffmpeg.tar.xz h
 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d runtime-20251108 https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
 f3005e195ff74d8812cc1f182a1c446fab678d70a10e3dada497585befee5416 icu-license.txt https://raw.githubusercontent.com/unicode-org/icu/release-73-2/icu4c/LICENSE
 aa154fc9070614bbe7921f89db11efd1dba7a1f3a41685958110e2230f9c0ca1 runtime-license.txt https://raw.githubusercontent.com/AppImage/type2-runtime/20251108/LICENSE
+bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503 onnxruntime.tgz https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-linux-x64-1.32.0.tgz
