@@ -14,6 +14,59 @@ fn denied_code(value: &Value) -> bool {
     matches!(code, Some(403 | 0x94020009 | 0xb1000002))
 }
 
+// The SDK exposes localized content. Exclude endings first because they
+// can include the same "motion detected" words as the start notification.
+fn motion_started(content: &str) -> bool {
+    let lower = content.to_lowercase();
+    let words: Vec<_> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let has = |terms: &[&str]| words.iter().any(|w| terms.contains(w));
+    if has(&[
+        "stop",
+        "stops",
+        "stopped",
+        "end",
+        "ended",
+        "ends",
+        "finished",
+        "cleared",
+        "inactive",
+        "disabled",
+        "off",
+        "no",
+        "not",
+        "nie",
+        "koniec",
+        "brak",
+        "ustał",
+        "zakończono",
+        "zatrzymano",
+        "zakończenie",
+    ]) {
+        return false;
+    }
+    (has(&["motion", "movement"])
+        && has(&[
+            "detected",
+            "started",
+            "start",
+            "triggered",
+            "detection",
+            "began",
+        ]))
+        || (has(&["ruch", "ruchu"])
+            && has(&[
+                "wykryto",
+                "wykrycie",
+                "wykryty",
+                "rozpoczęto",
+                "detekcja",
+                "wykrywanie",
+            ]))
+}
+
 // QVR Pro 2.7 calls the collection "items", SDK 1.2 calls it "item".
 fn page(v: &Value, channels: &[String], offset: i64, begin: i64, end: i64) -> Result<Value> {
     let code = number(&v["code"]);
@@ -50,7 +103,7 @@ fn page(v: &Value, channels: &[String], offset: i64, begin: i64, end: i64) -> Re
         let source = row["source_name"].as_str().unwrap_or_default();
         let label = camera.map_or(source, String::as_str);
         entries.push(json!({"event":true, "id":camera, "start":stamp, "end":stamp+5000, "detail":detail,
-            "source":source, "reconnected":number(&row["event_id"]) == Some(0x20050004),
+            "source":source, "motion":motion_started(&detail), "reconnected":number(&row["event_id"]) == Some(0x20050004),
             "key":format!("{label}:{stamp}:{}",row["log_id"]), "level":number(&row["level"]).unwrap_or(0)}));
     }
     let next = offset + rows.len() as i64;
@@ -220,11 +273,18 @@ impl Qvr {
         Ok(json!({"entries":entry.into_iter().collect::<Vec<_>>()}))
     }
 
-    fn snapshot(&self, id: &str, t: i64, cancel: &AtomicBool) -> Result<Vec<u8>> {
-        let req = self
+    /// Omit image_ts for the current camera image. Timestamped requests
+    /// must never fall back to a live JPEG for a historical event.
+    pub fn snapshot(&self, id: &str, stamp: Option<i64>, cancel: &AtomicBool) -> Result<Vec<u8>> {
+        ensure!(self.channels.iter().any(|c| c == id), "Unknown camera");
+        ensure!(self.preview_delay().is_zero(), "Recorder busy");
+        let mut req = self
             .get(&format!("camera/snapshot/{id}"))?
-            .query(&[("ver", "1.2.0"), ("image_ts", &t.to_string())])
+            .query(&[("ver", "1.2.0")])
             .timeout(Duration::from_secs(5));
+        if let Some(t) = stamp {
+            req = req.query(&[("image_ts", t)]);
+        }
         let (res, _permit) = self
             .pool
             .requests(Priority::Background, Some(cancel))
@@ -251,7 +311,7 @@ impl Qvr {
         let t = m["stamp"].as_i64().context("Missing timestamp")?;
         ensure!(self.channels.iter().any(|c| c == id), "Unknown camera");
         if FIXTURE.get().is_none() && !self.snapshot_denied.load(Ordering::Relaxed) {
-            if let Ok(jpg) = self.snapshot(id, t, cancel)
+            if let Ok(jpg) = self.snapshot(id, Some(t), cancel)
                 && jpeg(&jpg)
             {
                 return Ok(());
@@ -268,6 +328,28 @@ impl Qvr {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn motion_filter_rejects_stops_and_non_motion_events() {
+        for text in [
+            "Motion detected",
+            "Motion detection started.",
+            "Wykryto ruch",
+            "Rozpoczęto wykrywanie ruchu",
+        ] {
+            assert!(motion_started(text), "{text}");
+        }
+        for text in [
+            "No motion detected",
+            "Motion detection stopped",
+            "Movement ended",
+            "Camera connected",
+            "Zakończono wykrywanie ruchu",
+            "Ruch ustał",
+        ] {
+            assert!(!motion_started(text), "{text}");
+        }
+    }
+
     #[test]
     fn permission_errors_are_distinct_from_temporary_failures() {
         for code in [

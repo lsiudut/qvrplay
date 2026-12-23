@@ -275,6 +275,7 @@ ApplicationWindow {
     property var historyRows: []
     readonly property var entries: indexEntries.concat(historyRows)
     property bool onlyGrid: false
+    property bool motionOnly: true
     property int historyToken: 0
     property double historyEnd: 0
     property int historyOffset: 0
@@ -297,6 +298,8 @@ ApplicationWindow {
             detail: "Alarm recording", key: "alarm:" + r.id + ":" + r.start
         })) : []
     readonly property var alertRows: entries.concat(recordedAlarms).filter((e) => {
+        if (motionOnly && e.motion === false)
+            return false;
         if (!e.event || e.start < day || e.start >= nextDay)
             return false;
         if (!cameras.length)
@@ -2736,6 +2739,14 @@ ApplicationWindow {
                     font.pixelSize: 17
                     font.weight: Font.DemiBold
                     Layout.fillWidth: true
+                }
+
+                Action {
+                    visible: drawer === "Alerts" && !historyError
+                    text: motionOnly ? app.t("Motion only") : app.t("All events")
+                    primary: motionOnly
+                    implicitHeight: 29
+                    onClicked: motionOnly = !motionOnly
                 }
 
                 Action {
