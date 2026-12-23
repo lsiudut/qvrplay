@@ -21,17 +21,25 @@ Drag cameras into the grid, double-click for fullscreen and scroll to zoom. Seek
 
 Install the signed ARM64 APK from [Releases](https://github.com/lsiudut/qvrplay/releases) on **Android 10 or later**. Watch one camera at a time. Tap a motion event to replay it, pinch to zoom, or use the calendar to jump to a precise time.
 
-**Pull down on the video** in portrait mode to pause and see other cameras at that instant. Pick another angle to continue from the same time. You can also tap the camera name, or swipe with two fingers to switch directly.
+**Follow a car across cameras.** In portrait mode, swipe down on the video to pause. Every camera preview shows the same instant. Tap another view to keep watching from that point.
+
+![Android replay of a red car moving from North gate to Loading bay at 14:32:16 and East exit at 14:32:19. Each swipe pauses the video while the viewer picks the next camera.](docs/android-tracking.webp)
+
+You can also tap the camera name to open the picker or swipe with two fingers to switch directly.
+
+<details>
+<summary>Android playback and camera picker screenshots</summary>
 
 <p align="center">
   <img src="docs/android-review.png" width="40%" alt="Android playback with a recording timeline and scrollable motion thumbnails">
   &nbsp;&nbsp;
   <img src="docs/android-picker.png" width="40%" alt="Android camera picker showing three other angles at the paused time of 14:32:16">
 </p>
+</details>
 
 Save a snapshot or the last 30 seconds to the gallery. The app remembers recent recorders and can encrypt saved passwords using Android Keystore. See the [Android build and installation guide](android/README.md).
 
-*Screenshots use synthetic camera scenes and sample events. The Android screens were rendered with Robolectric. The desktop offline demo uses moving test patterns.*
+*The animation combines simulated gestures and a 3D car scene with Android screens rendered by Robolectric. Screenshots use synthetic footage and sample events. The desktop offline demo uses moving test patterns.*
 
 ## Linux
 
