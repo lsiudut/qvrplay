@@ -51,6 +51,7 @@ pub struct General {
     pub yolo_model: String,
     pub yolo_classes: String,
     pub yolo_confidence: u8,
+    pub yolo_hardware: bool,
     pub language: Language,
     pub theme: Theme,
     pub accent: Accent,
@@ -69,6 +70,7 @@ impl Default for General {
             yolo_model: String::new(),
             yolo_classes: String::new(),
             yolo_confidence: 40,
+            yolo_hardware: false,
             language: Language::En,
             theme: Theme::Dark,
             accent: Accent::Green,
@@ -184,6 +186,7 @@ mod tests {
         assert!(General::load(dir).snapshot_dir.is_empty());
         assert!(General::load(dir).yolo_model.is_empty());
         assert_eq!(General::load(dir).yolo_confidence, 40);
+        assert!(!General::load(dir).yolo_hardware);
         write_json(
             dir,
             "settings.json",
@@ -192,6 +195,7 @@ mod tests {
                 yolo_model: "Zwierzęta.onnx".into(),
                 yolo_classes: "dog, cat".into(),
                 yolo_confidence: 60,
+                yolo_hardware: true,
                 language: Language::Pl,
                 theme: Theme::Light,
                 accent: Accent::Violet,
@@ -218,5 +222,6 @@ mod tests {
         assert_eq!(loaded.yolo_model, "Zwierzęta.onnx");
         assert_eq!(loaded.yolo_classes, "dog, cat");
         assert_eq!(loaded.yolo_confidence, 60);
+        assert!(loaded.yolo_hardware);
     }
 }

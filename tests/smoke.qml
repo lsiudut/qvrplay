@@ -664,7 +664,15 @@
                 gridSettings.contentItem.parent.grabToImage(image => {
                     check(image.saveToFile(dir + "/about.png"), "About screenshot");
                     clickControl(gridSettings, "YOLO");
-                    clickControl(gridSettings, "Get models…");
+                    if (Qt.platform.os === "linux") {
+                        check(!gridSettings.gpu, "GPU inference defaults off");
+                        clickControl(gridSettings, "Try GPU inference (experimental)");
+                        check(gridSettings.gpu && gridSettings.dirty, "Hardware inference opt in");
+                    }
+                    gridSettings.contentItem.parent.grabToImage(r => {
+                        check(r.saveToFile(dir + "/gpu.png"), "GPU settings screenshot");
+                        clickControl(gridSettings, "Get models…");
+                    });
                 });
             }
             if (stage === 32) {

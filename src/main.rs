@@ -309,6 +309,15 @@ fn main() {
         println!("QVR Play {}", env!("QVRPLAY_VERSION"));
         return;
     }
+    #[cfg(target_os = "linux")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(detection::migraphx::ARG))
+    {
+        if let Err(error) = detection::migraphx::serve() {
+            eprintln!("MIGraphX: {error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--events") {
         if let Err(e) = events::serve() {
             eprintln!("{e:#}");
@@ -346,6 +355,14 @@ fn main() {
         String::from("import QtTest as Test\n")
             + source.trim_end().strip_suffix('}').unwrap()
             + &include_str!("../tests/smoke.qml").replace("OUTPUT_DIR", &json!(dir).to_string())
+    } else if *demo::ENABLED
+        && let Ok(provider) = std::env::var("QVRPLAY_TEST_PROVIDER")
+    {
+        let model = std::env::var("QVRPLAY_TEST_MODEL").expect("Set QVRPLAY_TEST_MODEL");
+        source.trim_end().strip_suffix('}').unwrap().to_owned()
+            + &include_str!("../tests/inference.qml")
+                .replace("EXPECTED_PROVIDER", &json!(provider).to_string())
+                .replace("MODEL_PATH", &json!(model).to_string())
     } else if *demo::ENABLED && std::env::var_os("QVRPLAY_BENCH").is_some() {
         source.trim_end().strip_suffix('}').unwrap().replace(
             "id: tile\n",

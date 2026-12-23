@@ -24,7 +24,75 @@ const FRAME: &str = "YOLO could not read this video frame.";
 const RUN: &str = "YOLO inference failed. Check the model and ONNX Runtime.";
 type Result<T> = std::result::Result<T, &'static str>;
 
-static DETECTOR: Mutex<Option<Detector>> = Mutex::new(None);
+#[cfg(target_os = "linux")]
+pub(crate) mod migraphx;
+
+struct Active {
+    cpu: Detector,
+    requested: bool,
+    #[cfg(target_os = "linux")]
+    worker: Option<migraphx::Worker>,
+}
+
+impl Active {
+    fn open(path: &str, requested: bool) -> Result<Self> {
+        let cpu = Detector::open(path)?;
+        #[cfg(target_os = "linux")]
+        let worker = if requested {
+            migraphx::Worker::start(path)
+                .inspect_err(|e| eprintln!("MIGraphX startup: {e}"))
+                .ok()
+        } else {
+            None
+        };
+        Ok(Self {
+            cpu,
+            requested,
+            #[cfg(target_os = "linux")]
+            worker,
+        })
+    }
+
+    fn infer(
+        &mut self,
+        width: i32,
+        height: i32,
+        threshold: f32,
+        filter: &str,
+    ) -> Result<(Vec<Detection>, &'static str)> {
+        let image = Letterbox::new(self.cpu.size, width, height)?;
+        let stride = image.stride();
+        #[cfg(target_os = "linux")]
+        if let Some(worker) = &mut self.worker {
+            match worker.infer(
+                &self.cpu.rgb[..stride * image.h],
+                width,
+                height,
+                threshold,
+                filter,
+            ) {
+                Ok(Some(boxes)) => return Ok((boxes, "MIGraphX")),
+                Ok(None) => {
+                    return self
+                        .cpu
+                        .run(image, stride, threshold, filter)
+                        .map(|boxes| (boxes, "warming"));
+                }
+                Err(error) => {
+                    eprintln!("MIGraphX worker unavailable, using CPU: {error}");
+                    trace!("MIGraphX worker failed, using CPU");
+                    self.worker = None;
+                }
+            }
+        }
+        let backend = if self.requested { "fallback" } else { "CPU" };
+        self.cpu
+            .run(image, stride, threshold, filter)
+            .map(|boxes| (boxes, backend))
+    }
+}
+
+static DETECTOR: Mutex<Option<Active>> = Mutex::new(None);
 
 unsafe extern "C" {
     fn sample_rgb(frame: *mut c_void, rgb: *mut u8, width: i32, height: i32, stride: i32) -> bool;
@@ -41,6 +109,7 @@ extern "C" fn detect_objects(
     model: *const c_char,
     classes: *const c_char,
     confidence: i32,
+    hardware: bool,
     frame: *mut c_void,
     width: i32,
     height: i32,
@@ -54,13 +123,17 @@ extern "C" fn detect_objects(
             .to_str()
             .map_err(|_| MODEL)?;
         let mut cache = DETECTOR.lock().unwrap_or_else(|e| e.into_inner());
-        if cache.as_ref().is_none_or(|d| d.path != path) {
+        if cache
+            .as_ref()
+            .is_none_or(|d| d.cpu.path != path || d.requested != hardware)
+        {
             *cache = None;
-            *cache = Some(Detector::open(path)?);
+            *cache = Some(Active::open(path, hardware)?);
         }
-        let detector = cache.as_mut().unwrap();
+        let active = cache.as_mut().unwrap();
+        let detector = &mut active.cpu;
         let image = Letterbox::new(detector.size, width, height)?;
-        let stride = (image.w * 3).next_multiple_of(64);
+        let stride = image.stride();
         detector.rgb.resize(stride * image.h + 64, 0);
         if !unsafe {
             sample_rgb(
@@ -73,11 +146,16 @@ extern "C" fn detect_objects(
         } {
             return Err(FRAME);
         }
-        detector.run(image, stride, confidence as f32 / 100., filter)
+        let start = std::time::Instant::now();
+        let (boxes, backend) = active.infer(width, height, confidence as f32 / 100., filter)?;
+        Ok((boxes, backend, start.elapsed().as_millis()))
     })
     .unwrap_or(Err(RUN));
     match result {
-        Ok(boxes) => emit(json!({"type":"detections","job":job,"boxes":boxes})),
+        Ok((boxes, backend, ms)) => {
+            trace!("YOLO backend={backend} ms={ms}");
+            emit(json!({"type":"detections","job":job,"boxes":boxes,"provider":backend,"ms":ms}));
+        }
         Err(error) => {
             trace!("detection failed: {error}");
             emit(json!({"type":"detections","job":job,"error":error,"frameError":error==FRAME}));
@@ -85,7 +163,7 @@ extern "C" fn detect_objects(
     }
 }
 
-fn runtime() -> Result<&'static ort::environment::Environment> {
+fn runtime(gpu: bool) -> Result<&'static ort::environment::Environment> {
     // ORT permits one environment per process. Keep that small handle alive
     // when the last feed releases its session. Failed loads remain retryable.
     static ENV: OnceLock<ort::environment::Environment> = OnceLock::new();
@@ -98,7 +176,7 @@ fn runtime() -> Result<&'static ort::environment::Environment> {
     if let Some(env) = ENV.get() {
         return Ok(env);
     }
-    let env = load_runtime()?
+    let env = load_runtime(gpu)?
         .with_telemetry(false)
         .build()
         .map_err(runtime_error)?;
@@ -107,7 +185,7 @@ fn runtime() -> Result<&'static ort::environment::Environment> {
 
 #[cfg(windows)]
 pub fn check_runtime() -> Result<()> {
-    Session::builder(runtime()?).map_err(runtime_error)?;
+    Session::builder(runtime(false)?).map_err(runtime_error)?;
     trace!("ONNX Runtime session builder ready");
     Ok(())
 }
@@ -117,7 +195,7 @@ fn runtime_error(error: impl std::fmt::Display) -> &'static str {
     RUNTIME
 }
 
-fn load_runtime() -> Result<ort::environment::EnvironmentBuilder> {
+fn load_runtime(_gpu: bool) -> Result<ort::environment::EnvironmentBuilder> {
     let absolute = |name| {
         std::env::var_os(name)
             .map(PathBuf::from)
@@ -135,7 +213,11 @@ fn load_runtime() -> Result<ort::environment::EnvironmentBuilder> {
     let candidates = [
         ("override", absolute("ORT_DYLIB_PATH")),
         #[cfg(target_os = "linux")]
-        ("bundled", absolute("QVRPLAY_BUNDLED_ORT")),
+        ("bundled", absolute("QVRPLAY_BUNDLED_ORT").filter(|_| !_gpu)),
+        // ort checks the executable directory before the system loader. Prefer
+        // the system SONAME in the worker even if a CPU .so sits beside us.
+        #[cfg(target_os = "linux")]
+        ("system", _gpu.then(|| PathBuf::from("libonnxruntime.so.1"))),
         ("default", Some(default)),
     ];
     for (source, path) in candidates {
@@ -186,17 +268,41 @@ struct Detector {
 
 impl Detector {
     fn open(path: &str) -> Result<Self> {
+        Self::open_with(path, false)
+    }
+
+    fn open_with(path: &str, gpu: bool) -> Result<Self> {
         if !Path::new(path).is_file() {
             return Err(MODEL);
         }
-        let session = Session::builder(runtime()?)
+        let mut builder = Session::builder(runtime(gpu)?)
             .map_err(runtime_error)?
             .with_intra_threads(2)
             .map_err(runtime_error)?
             .with_intra_op_spinning(false)
-            .map_err(runtime_error)?
-            .commit_from_file(path)
-            .map_err(|_| MODEL)?;
+            .map_err(runtime_error)?;
+        #[cfg(target_os = "linux")]
+        if gpu {
+            use ort::ep::{ExecutionProvider, MIGraphX};
+            if !MIGraphX::is_available().map_err(runtime_error)? {
+                return Err("MIGraphX unavailable");
+            }
+            MIGraphX::default()
+                .register(&mut builder)
+                .map_err(runtime_error)?;
+        }
+        #[cfg(test)]
+        if gpu && std::env::var_os("QVRPLAY_PROFILE_GPU").is_some() {
+            builder = builder
+                .with_profiling("gpu-profile")
+                .map_err(runtime_error)?;
+        }
+        let session = builder.commit_from_file(path).map_err(|error| {
+            if gpu {
+                eprintln!("MIGraphX session: {error}");
+            }
+            MODEL
+        })?;
         if session.inputs().len() != 1 || session.outputs().len() != 1 {
             return Err(FORMAT);
         }
@@ -296,6 +402,10 @@ struct Letterbox {
 }
 
 impl Letterbox {
+    fn stride(self) -> usize {
+        (self.w * 3).next_multiple_of(64)
+    }
+
     fn new([width, height]: [usize; 2], sw: i32, sh: i32) -> Result<Self> {
         if sw <= 0 || sh <= 0 {
             return Err(FRAME);
@@ -312,7 +422,7 @@ impl Letterbox {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, serde::Deserialize)]
 struct Detection {
     x: f32,
     y: f32,
@@ -449,12 +559,40 @@ mod tests {
     fn bundled_runtime() {
         let library =
             std::fs::canonicalize(std::env::var_os("QVRPLAY_BUNDLED_ORT").unwrap()).unwrap();
-        Session::builder(runtime().unwrap()).unwrap();
+        Session::builder(runtime(false).unwrap()).unwrap();
         let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
         assert!(
             maps.lines()
                 .any(|line| line.ends_with(library.to_str().unwrap()))
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires MIGraphX and a trusted QVRPLAY_TEST_MODEL"]
+    fn benchmark_migraphx() {
+        let path = std::env::var("QVRPLAY_TEST_MODEL").unwrap();
+        for gpu in [false, true] {
+            let start = std::time::Instant::now();
+            let mut detector = Detector::open_with(&path, gpu).unwrap();
+            eprintln!("gpu={gpu} open {:?}", start.elapsed());
+            let image = Letterbox::new(detector.size, 1920, 1080).unwrap();
+            let stride = image.w * 3;
+            detector.rgb = vec![128; stride * image.h];
+            let mut samples = Vec::new();
+            for i in 0..15 {
+                let start = std::time::Instant::now();
+                detector.run(image, stride, 0.4, "").unwrap();
+                if i >= 3 {
+                    samples.push(start.elapsed());
+                }
+            }
+            samples.sort();
+            eprintln!("gpu={gpu} median {:?}", samples[samples.len() / 2]);
+            if gpu && std::env::var_os("QVRPLAY_PROFILE_GPU").is_some() {
+                eprintln!("Profile {}", detector.session.end_profiling().unwrap());
+            }
+        }
     }
 
     #[test]

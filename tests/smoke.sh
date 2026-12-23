@@ -34,3 +34,4 @@ grep -q '"yolo_confidence": 65' "$dir/settings.json"
 grep -q 'Cannot open the YOLO model' "$dir/notifications.log"
 grep -q 'Login rejected' "$dir/notifications.log"
 ! grep -Eq 'missing.onnx|demo.invalid|rejected.invalid' "$dir/notifications.log" || exit 1
+grep -q '"yolo_hardware": true' "$dir/settings.json"

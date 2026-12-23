@@ -55,13 +55,14 @@ ApplicationWindow {
     property string yoloModel: ""
     property string yoloClasses: ""
     property int yoloConfidence: 40
+    property bool yoloHardware: false
     property bool snapshotBusy: false
     property var snapshotTarget: null
 
     function saveSettings() {
         send({op: "settings", host: host.text.trim(), hardware: hardwareAcceleration,
               parallel: parallelRequests, language: language, snapshot_dir: snapshotDir,
-              yolo_model: yoloModel, yolo_confidence: yoloConfidence, yolo_classes: yoloClasses,
+              yolo_model: yoloModel, yolo_hardware: yoloHardware, yolo_confidence: yoloConfidence, yolo_classes: yoloClasses,
               theme: themeName, accent: accentName, keep_streams: keepStreams,
               animations: animations, show_timestamp: showTimestamp, show_bitrate: showBitrate});
     }
@@ -135,7 +136,15 @@ ApplicationWindow {
         interval: 80
         repeat: true
         running: app.connected && feeds.length > 0
-        onRunningChanged: if (!running) backend.releaseDetector()
+        property string provider: ""
+        property int latency: 0
+        readonly property string status: provider === "warming" ? app.t("CPU · Preparing AMD MIGraphX…") :
+            provider === "fallback" ? app.t("CPU · GPU unavailable") :
+            provider === "MIGraphX" ? "AMD MIGraphX" : "CPU"
+        onRunningChanged: if (!running) {
+            provider = "";
+            backend.releaseDetector();
+        }
 
         function toggle(i) {
             feeds = feeds.includes(i) ? feeds.filter(v => v !== i) : feeds.concat(i);
@@ -157,6 +166,8 @@ ApplicationWindow {
                 app.toast(e.error, true, "YOLO", tile.modelData.name);
                 return;
             }
+            provider = e.provider;
+            latency = e.ms;
             if (tile.fresh(tile.sampleStamp)) {
                 tile.boxes = e.boxes;
                 tile.boxStamp = tile.sampleStamp;
@@ -180,7 +191,7 @@ ApplicationWindow {
                 if (stamp === tile.sampleStamp && (stamp > 0 || app.pausedAt))
                     continue;
                 const id = ++app.serial;
-                if (backend.detect(tile.token, id, app.yoloModel, app.yoloClasses, app.yoloConfidence)) {
+                if (backend.detect(tile.token, id, app.yoloModel, app.yoloClasses, app.yoloConfidence, app.yoloHardware)) {
                     target = tile;
                     job = tile.sampleJob = id;
                     tile.nextSample = now + 450;
@@ -1131,6 +1142,7 @@ ApplicationWindow {
                 buildVersion = e.version;
                 snapshotDir = e.general.snapshot_dir;
                 yoloModel = e.general.yolo_model;
+                yoloHardware = Qt.platform.os === "linux" && e.general.yolo_hardware;
                 yoloClasses = e.general.yolo_classes;
                 yoloConfidence = e.general.yolo_confidence;
                 translations = e.translations;
@@ -4123,10 +4135,11 @@ ApplicationWindow {
         property string folder: ""
         property string modelFile: ""
         property int confidence: 40
+        property bool gpu: false
         property bool libraryOpen: false
         onLibraryOpenChanged: if (libraryOpen) app.send({op: "modelList"})
         readonly property bool dirty: folder !== app.snapshotDir || selectedLanguage !== app.language ||
-            modelFile !== app.yoloModel || confidence !== app.yoloConfidence || classes.text.trim() !== app.yoloClasses ||
+            gpu !== app.yoloHardware || modelFile !== app.yoloModel || confidence !== app.yoloConfidence || classes.text.trim() !== app.yoloClasses ||
             limit !== app.parallelRequests || hardware !== app.hardwareAcceleration ||
             animate !== app.animations || timestamp !== app.showTimestamp || bitrate !== app.showBitrate ||
             keep !== app.keepStreams || themeChoice !== app.themeName || accentChoice !== app.accentName
@@ -4148,11 +4161,16 @@ ApplicationWindow {
             app.accentName = accentChoice;
             app.language = selectedLanguage;
             app.snapshotDir = folder;
-            if (modelFile !== app.yoloModel || confidence !== app.yoloConfidence || classes.text.trim() !== app.yoloClasses) {
+            if (gpu !== app.yoloHardware || modelFile !== app.yoloModel || confidence !== app.yoloConfidence || classes.text.trim() !== app.yoloClasses) {
                 for (const i of detector.feeds)
                     tiles.itemAt(i)?.clearDetections();
                 if (!modelFile)
                     detector.feeds = [];
+                if (gpu !== app.yoloHardware || modelFile !== app.yoloModel) {
+                    detector.provider = "";
+                    backend.releaseDetector();
+                }
+                app.yoloHardware = gpu;
                 app.yoloModel = modelFile;
                 app.yoloClasses = classes.text.trim();
                 app.yoloConfidence = confidence;
@@ -4176,6 +4194,7 @@ ApplicationWindow {
             modelFile = app.yoloModel;
             classes.text = app.yoloClasses;
             confidence = app.yoloConfidence;
+            gpu = app.yoloHardware;
             selectedLanguage = app.language;
             limit = app.parallelRequests;
             hardware = app.hardwareAcceleration;
@@ -4612,10 +4631,30 @@ ApplicationWindow {
                         y: (threshold.height - height) / 2
                     }
                 }
+                RowLayout {
+                    visible: Qt.platform.os === "linux"
+                    Layout.fillWidth: true
+                    Txt {
+                        Layout.fillWidth: true
+                        text: app.t("Try GPU inference (experimental)")
+                        font.weight: Font.DemiBold
+                        wrapMode: Text.WordWrap
+                    }
+                    SettingSwitch {
+                        Accessible.name: app.t("Try GPU inference (experimental)")
+                        checked: settingsPopup.gpu
+                        onToggled: settingsPopup.gpu = checked
+                    }
+                }
                 Caption {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
-                    text: app.t("Requires ONNX Runtime 1.20+ and a .onnx model such as YOLO11n. Detection runs locally on the CPU. Hardware video decoding stays enabled if available.")
+                    readonly property bool active: detector.provider !== "" &&
+                        settingsPopup.gpu === app.yoloHardware && settingsPopup.modelFile === app.yoloModel
+                    color: active ? app.accentInk : app.muted
+                    text: active ? detector.status + " · " + detector.latency + " ms" :
+                          settingsPopup.gpu ? app.t("AMD MIGraphX on Linux. Detection uses the CPU during setup or if the GPU is unavailable.") :
+                          app.t("Local CPU inference with ONNX Runtime 1.20+. Video decoding is independent.")
                 }
                 Item { Layout.fillHeight: true }
             }
