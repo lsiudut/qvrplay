@@ -65,6 +65,32 @@
             pointerEvents.mouseClick(button, button.width / 2, button.height / 2, Qt.LeftButton, Qt.NoModifier, 1);
         }
 
+        function checkTimelineTail() {
+            const demoIndex = indexEntries;
+            indexEntries = []; // Isolate recorder metadata from the synthetic daily index.
+            const a = cameras[1].id, b = cameras[2].id;
+            const cutoff = now - 120000;
+            const previous = {day: day, stamp: cutoff - 10000, id: a, event: true, ranges: [
+                {id: a, start: cutoff - 10000, end: now - 10000},
+                {id: b, start: cutoff - 8000, end: cutoff + 9000},
+                {id: b, start: cutoff - 7000, end: cutoff - 1000, event: true}
+            ]};
+            const update = {day: cutoff, stamp: cutoff, id: b, until: now - 4000, ranges: [
+                {id: a, start: cutoff, end: now - 4000},
+                {id: b, start: cutoff + 2000, end: now - 9000},
+                {id: b, start: now - 6000, end: now - 4000, event: true}
+            ]};
+            mergeTimeline(previous, update);
+            checkedDays = [update];
+            check(currentCoverage.stamp === previous.stamp && currentCoverage.event &&
+                  currentCoverage.ranges.length === 5 && !recordingGap(a, cutoff - 1) &&
+                  recordingGap(b, cutoff + 1), "Merge overlap, preserve early footage and new gaps");
+            check(liveEdges.itemAt(0).visible && liveEdges.itemAt(0).width > 0 &&
+                  !liveEdges.itemAt(1).visible, "Extend only a current, continuous live interval");
+            indexEntries = demoIndex;
+            checkedDays = [];
+        }
+
         function check(ok, label) {
             if (!ok) {
                 console.error("FAIL", label, failure, notice);
@@ -416,6 +442,7 @@
             }
             if (stage === 27) {
                 check(!app.start && tiles.itemAt(1).hasFrame, "Back to live");
+                checkTimelineTail();
                 clickReview(0);
                 beforeStep = pausedAt;
                 check(beforeStep > 0, "Previous pauses live");

@@ -145,6 +145,7 @@ ApplicationWindow {
     readonly property var timelineRows: entries.concat(currentCoverage?.ranges || [])
     property bool timelineOnly: false
     property bool timelineUnavailable: false
+    property double retryTimelineAt: 0
     property int scanDone: 0
     property int scanTotal: 0
     property bool scanIncomplete: false
@@ -679,10 +680,52 @@ ApplicationWindow {
     function loadTimeline() {
         if (!connected || !gridIds.length || dates.visible || scanning || host.text === "demo.invalid" || timelineUnavailable)
             return;
-        let end = Date.now();
-        if (currentCoverage?.ranges && (day !== midnight(end, 0) || end - currentCoverage.checked < 55000))
+        const end = Date.now();
+        if (end < retryTimelineAt)
             return;
-        beginScan([{begin: day, end: Math.min(nextDay, end)}], true);
+        let begin = day;
+        if (currentCoverage?.ranges) {
+            if (currentCoverage.until >= nextDay || end - currentCoverage.until < 9000)
+                return;
+            // Recheck the overlap for late recordings and alarm intervals.
+            // Occasionally reload the day to pick up older corrections.
+            if (end - currentCoverage.fullCheck < 600000)
+                begin = Math.max(day, currentCoverage.until - 120000);
+        }
+        beginScan([{begin: begin, end: Math.min(nextDay, end)}], true);
+    }
+
+    function mergeTimeline(previous, update) {
+        const cutoff = update.day;
+        const boundary = new Map();
+        const key = r => r.id + (r.event ? ":alarm" : ":normal");
+        for (const r of update.ranges) {
+            if (r.start === cutoff)
+                boundary.set(key(r), r);
+        }
+        for (const r of previous.ranges) {
+            if (r.start >= cutoff)
+                continue;
+            const next = r.end >= cutoff && boundary.get(key(r));
+            if (next)
+                next.start = Math.min(next.start, r.start);
+            else
+                update.ranges.push(r.end <= cutoff ? r : Object.assign({}, r, {end: cutoff}));
+        }
+        if (previous.id && previous.stamp < cutoff) {
+            update.id = previous.id;
+            update.stamp = previous.stamp;
+        }
+        update.event = previous.event || update.event;
+        update.day = previous.day;
+        update.fullCheck = previous.fullCheck;
+    }
+
+    // This is a visual hint only. Previews and the calendar always use
+    // confirmed footage, even when the most recent request is still in flight.
+    function liveEdge(coverage, id) {
+        return coverage?.ranges?.find(r => !r.event && r.id === id &&
+            r.end === coverage.until)?.end || 0;
     }
 
     Timer {
@@ -694,7 +737,7 @@ ApplicationWindow {
     Timer {
         running: connected && gridIds.length > 0 && !timelineUnavailable && day === midnight(now, 0)
         repeat: true
-        interval: 60000
+        interval: 10000
         onTriggered: loadTimeline()
     }
 
@@ -843,6 +886,7 @@ ApplicationWindow {
                 cameras = e.cams;
                 sessionToken = ++serial;
                 timelineUnavailable = false;
+                retryTimelineAt = 0;
                 backend.showGrid(app, loginWindow);
                 connected = true;
                 resetAlerts();
@@ -911,8 +955,13 @@ ApplicationWindow {
                         checkedDays = checkedDays.map(v => days.has(v.day) ? Object.assign({}, v, {event: true}) : v);
                         break;
                     }
-                    if (e.ranges)
+                    if (e.ranges) {
                         timelineUnavailable = false;
+                        if (timelineOnly && e.day > day && currentCoverage?.ranges)
+                            mergeTimeline(currentCoverage, e);
+                        else
+                            e.fullCheck = e.until;
+                    }
                     e.checked = Date.now();
                     checkedDays = checkedDays.filter(v => v.day !== e.day).slice(-365).concat([e]);
                     scanDone++;
@@ -922,9 +971,11 @@ ApplicationWindow {
             case "scanned":
                 if (e.token === scanToken) {
                     scanning = false;
-                    if (timelineOnly)
-                        timelineUnavailable = e.incomplete;
-                    else
+                    if (timelineOnly) {
+                        // Back off after transient errors on a supported NAS.
+                        timelineUnavailable = e.incomplete && !currentCoverage?.ranges;
+                        retryTimelineAt = e.incomplete ? Date.now() + 60000 : 0;
+                    } else
                         scanIncomplete = e.incomplete;
                 }
 
@@ -2531,6 +2582,25 @@ ApplicationWindow {
                     }
 
                     target: app
+                }
+
+                Repeater {
+                    id: liveEdges
+                    model: app.order
+                    delegate: Rectangle {
+                        required property int index
+                        required property int modelData
+                        readonly property double edge: app.liveEdge(currentCoverage, cameras[modelData]?.id)
+                        readonly property var feed: tiles.itemAt(modelData)
+                        visible: !app.start && edge > 0 && now >= edge && now - edge < 15000 &&
+                                 !!feed?.watching && feed.hasFrame && !!feed.mode && !feed.status
+                        x: Math.max(0, bar.xAt(edge))
+                        width: Math.max(0, Math.min(bar.width, bar.xAt(now)) - x)
+                        y: 32 + index * 36 / order.length
+                        height: Math.max(1, 36 / order.length - 1)
+                        color: modelData === active ? accent : "#348f86"
+                        opacity: 0.55
+                    }
                 }
 
                 Rectangle {
