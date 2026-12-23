@@ -22,6 +22,8 @@ Enter a NAS hostname or IP, optionally followed by the HTTPS port, such as `192.
 
 The login screen remembers the eight most recently used recorders. After a successful connection the viewer saves the address, username and any custom request limit in `~/.cache/qvrplay/recorders.json` (or under `$XDG_CACHE_HOME` if set). Signing in to the same hostname or IP again replaces its username and port. The latest pair is filled in on startup. Choose **Recent** to switch, or use **×** beside a recorder to forget it. Selecting another recorder clears the password field. The offline demo leaves this history alone.
 
+Login uses a fixed-size window. After login the camera grid restores its last size and maximized state from `$XDG_STATE_HOME/qvrplay/window.ini` (by default `~/.local/state/qvrplay/window.ini`). On Wayland the compositor chooses the position. On desktops that allow positioning, the player restores the saved position or centers the window if the old location is off screen. Expanding one camera does not overwrite the saved grid layout.
+
 **Parallel requests** sets the recorder connection’s HTTP concurrency limit from 1 to 16, with a default of 4. If the recorder frequently returns HTTP 503, try 2. Playback session cleanup has first priority, followed by playback and exports, then background work. Live and replay streams release their slots after startup, so the limit does not restrict the number of tiles. HTTP 429 and 503 pause the pool. Foreground GETs retry up to twice with backoff. The debug log records slot usage, queue waits and cooldowns.
 
 ## Viewer accounts and diagnostics

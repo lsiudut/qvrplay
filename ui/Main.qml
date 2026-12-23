@@ -541,11 +541,8 @@ ApplicationWindow {
             quitDialog.open();
         }
     }
-    visible: true
-    width: 414
-    height: 496
-    minimumWidth: connected ? 900 : 400
-    minimumHeight: connected ? 560 : 496
+    minimumWidth: 900
+    minimumHeight: 560
     title: "QVR Play"
     color: "#0c1016"
     font.family: "Inter"
@@ -609,12 +606,9 @@ ApplicationWindow {
                 busy = false;
                 cameras = e.cams;
                 sessionToken = ++serial;
+                backend.showGrid(app, loginWindow);
                 connected = true;
                 resetAlerts();
-                app.width = Math.max(900, Math.min(1360, Screen.width * 0.9));
-                app.height = Math.max(560, Math.min(850, Screen.height * 0.88));
-                app.x = (Screen.width - width) / 2;
-                app.y = (Screen.height - height) / 2;
                 send({
                     "op": "index",
                     "token": sessionToken
@@ -754,13 +748,29 @@ ApplicationWindow {
         onActivated: fullscreen(active)
     }
 
-    Item {
-        id: scene
+    ApplicationWindow {
+        id: loginWindow
 
-        anchors.fill: parent
+        transientParent: null
+        visible: !app.connected
+        title: app.title
+        font: app.font
+        color: panel
+        flags: Qt.Window | Qt.CustomizeWindowHint | Qt.WindowTitleHint | Qt.WindowSystemMenuHint
+               | Qt.WindowMinimizeButtonHint | Qt.WindowCloseButtonHint
+        width: 414
+        height: 496
+        minimumWidth: 414
+        maximumWidth: 414
+        minimumHeight: 496
+        maximumHeight: 496
+        onVisibilityChanged: (state) => {
+            if (state === Window.Maximized || state === Window.FullScreen)
+                showNormal();
+        }
 
         Rectangle {
-            visible: !connected
+            id: loginScene
             anchors.fill: parent
             color: panel
 
@@ -999,6 +1009,13 @@ ApplicationWindow {
 
         }
 
+    }
+
+    Item {
+        id: scene
+
+        anchors.fill: parent
+
         Rectangle {
             id: head
 
@@ -1065,6 +1082,7 @@ ApplicationWindow {
                 }
 
                 Action {
+                    id: disconnectButton
                     text: "Disconnect"
                     enabled: !exporting
                     flatStyle: true
@@ -1077,14 +1095,13 @@ ApplicationWindow {
                         downloads = [];
                         drawer = "";
                         cameras = [];
+                        backend.hideGrid();
                         connected = false;
                         indexEntries = [];
                         resetAlerts();
                         onlyGrid = false;
                         found = [];
                         seek(0);
-                        app.width = 414;
-                        app.height = 496;
                         password.forceActiveFocus();
                     }
                 }

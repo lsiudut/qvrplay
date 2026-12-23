@@ -29,20 +29,45 @@ fn is_default_parallel(value: &usize) -> bool {
 }
 
 pub fn directory() -> Option<PathBuf> {
+    xdg_directory("XDG_CACHE_HOME", ".cache")
+}
+
+pub fn window_directory() -> Option<PathBuf> {
+    #[cfg(feature = "smoke")]
+    if *crate::demo::ENABLED {
+        return env::var_os("QVRPLAY_SMOKE_DIR").map(PathBuf::from);
+    }
+    let dir = xdg_directory("XDG_STATE_HOME", ".local/state")?;
+    create_private_directory(&dir).ok()?;
+    Some(dir)
+}
+
+fn xdg_directory(variable: &str, fallback: &str) -> Option<PathBuf> {
     if *crate::demo::ENABLED || (cfg!(feature = "smoke") && env::var_os("QVRPLAY_PROBE").is_some())
     {
         return None;
     }
-    let base = env::var_os("XDG_CACHE_HOME")
+    let base = env::var_os(variable)
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| {
             env::var_os("HOME")
                 .map(PathBuf::from)
                 .filter(|p| p.is_absolute())
-                .map(|p| p.join(".cache"))
+                .map(|p| p.join(fallback))
         })?;
     Some(base.join("qvrplay"))
+}
+
+fn create_private_directory(dir: &Path) -> Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(true).create(dir)?;
+    Ok(())
 }
 
 // Keep the last port for connecting, but key the entry by hostname alone.
@@ -79,13 +104,7 @@ pub fn update(dir: &Path, host: &str, login: Option<(&str, usize)>) -> Result<Ve
         );
         list.truncate(LIMIT);
     }
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.recursive(true).create(dir)?;
+    create_private_directory(dir)?;
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
     serde_json::to_writer_pretty(&mut temp, &list)?;
     temp.persist(dir.join(FILE))?;

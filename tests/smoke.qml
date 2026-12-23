@@ -37,7 +37,7 @@
     }
 
     Timer {
-        property int stage: -2
+        property int stage: -3
         property string dir: OUTPUT_DIR
 
         function check(ok, label) {
@@ -51,7 +51,17 @@
         repeat: true
         running: true
         onTriggered: {
+            if (stage === -3) {
+                loginWindow.showFullScreen();
+                stage++;
+                return;
+            }
             if (stage === -2) {
+                check(!app.visible && loginWindow.visibility === Window.Windowed &&
+                      loginWindow.width === 414 && loginWindow.height === 496 &&
+                      loginWindow.minimumWidth === loginWindow.maximumWidth &&
+                      loginWindow.minimumHeight === loginWindow.maximumHeight &&
+                      !(loginWindow.flags & Qt.WindowMaximizeButtonHint), "Fixed login window");
                 setRecents([{host: "alpha.invalid", user: "viewer"}, {host: "beta.invalid:8443", user: "operator", parallel: 2}]);
                 check(parallelRequests === 4 && host.text === "alpha.invalid" && user.text === "viewer" && !password.text, "Recent prefill");
                 password.text = "discard";
@@ -67,7 +77,7 @@
                     check(parallelRequests === 2 && host.text === "beta.invalid:8443" && user.text === "operator" && !password.text, "Choose recorder");
                     setRecents([], "beta.invalid:8443");
                     check(!user.text && !host.text && !password.text, "Forget recorder");
-                    scene.grabToImage((r) => {
+                    loginScene.grabToImage((r) => {
                         check(r.saveToFile(dir + "/login.png"), "Login screenshot");
                         host.text = "demo.invalid";
                         user.text = "Demo";
@@ -79,7 +89,15 @@
                 stage++;
                 return ;
             }
-            check(connected && tiles.count === 4, "Login");
+            if (stage === 12) {
+                check(!connected && !app.visible && loginWindow.visibility === Window.Windowed &&
+                      loginWindow.width === 414 && loginWindow.height === 496, "Disconnect to fixed login");
+                password.text = "demo";
+                login();
+                stage++;
+                return;
+            }
+            check(connected && tiles.count === 4 && !loginWindow.visible, "Login");
             if (stage === 0 || stage === 2) {
                 for (let i = 0; i < tiles.count; i++) {
                     let tile = tiles.itemAt(i);
@@ -90,10 +108,14 @@
                     return check(r.saveToFile(path), "Screenshot");
                 });
             }
-            if (stage === 0)
+            if (stage === 0) {
+                check(app.visibility === Window.Maximized, "Restore saved maximized grid");
+                app.showNormal();
                 drawer = "Alerts";
+            }
 
             if (stage === 1) {
+                check(app.visibility === Window.Windowed && app.width === 1200 && app.height === 730, "Restore normal grid size");
                 check(alertRows.length && alertList.itemAtIndex(0).previewLoaded, "Alarm thumbnail");
                 scene.grabToImage((r) => {
                     return check(r.saveToFile(dir + "/alerts.png"), "Alerts screenshot");
@@ -151,29 +173,37 @@
             }
             if (stage === 5) {
                 check(solo === -1 && app.visibility === Window.Windowed, "Restore windowed grid");
-                app.showMaximized();
+                app.width = 1160;
+                app.height = 700;
             }
             if (stage === 6) {
+                app.showMaximized();
+            }
+            if (stage === 7) {
                 check(app.visibility === Window.Maximized, "Maximize grid");
                 fullscreen(1);
             }
-            if (stage === 7) {
+            if (stage === 8) {
                 check(solo === 1 && app.visibility === Window.FullScreen, "Expand from maximized grid");
                 pointerEvents.keyClick(Qt.Key_Escape, Qt.NoModifier, 1);
             }
-            if (stage === 8) {
+            if (stage === 9) {
                 check(solo === -1 && app.visibility === Window.Maximized, "Escape restores maximized grid");
                 fullscreen(0);
             }
-            if (stage === 9) {
+            if (stage === 10) {
                 let exitButton = tiles.itemAt(0).children.find(item => item.text === "Exit");
                 pointerEvents.mouseClick(exitButton, exitButton.width / 2, exitButton.height / 2, Qt.LeftButton, Qt.NoModifier, 1);
             }
-            if (stage === 10) {
+            if (stage === 11) {
                 check(solo === -1 && app.visibility === Window.Maximized, "Exit restores maximized grid");
+                disconnectButton.clicked();
+            }
+            if (stage === 13) {
+                check(app.visibility === Window.Maximized, "Restore maximized grid after reconnect");
                 app.showFullScreen();
             }
-            if (stage === 11) {
+            if (stage === 14) {
                 fullscreen(1);
                 pointerEvents.keyClick(Qt.Key_Escape, Qt.NoModifier, 1);
                 check(solo === -1 && app.visibility === Window.FullScreen, "Escape keeps grid full screen");
@@ -181,7 +211,7 @@
                 dates.open();
                 scan();
             }
-            if (stage === 12) {
+            if (stage === 15) {
                 check(found.length > 0, "Recording scan");
                 Qt.quit();
             }

@@ -215,7 +215,7 @@ extern "C" fn request(s: *const c_char) {
     }
 }
 unsafe extern "C" {
-    fn run_ui(qml: *const c_char) -> i32;
+    fn run_ui(qml: *const c_char, window_settings: *const c_char) -> i32;
 }
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("--events") {
@@ -262,6 +262,9 @@ fn main() {
         source
     };
     let qml = CString::new(source).unwrap();
-    let status = unsafe { run_ui(qml.as_ptr()) };
+    let settings = recent::window_directory()
+        .and_then(|dir| CString::new(dir.join("window.ini").as_os_str().as_encoded_bytes()).ok())
+        .unwrap_or_default();
+    let status = unsafe { run_ui(qml.as_ptr(), settings.as_ptr()) };
     std::process::exit(status)
 }

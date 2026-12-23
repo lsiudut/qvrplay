@@ -10,6 +10,8 @@
 #include <QQuickImageProvider>
 #include <QQuickPaintedItem>
 #include <QQuickWindow>
+#include <QScreen>
+#include <QSettings>
 #include <QTimer>
 #include <QVideoFrame>
 #include <QVideoSink>
@@ -92,8 +94,88 @@ public:
 class Bridge : public QObject {
   Q_OBJECT
   QHash<int, QPointer<QVideoSink>> sinks;
+  const QString settingsPath;
+  QPointer<QWindow> grid;
+  QRect normal;
+  bool maximized = false;
+
+  void captureGrid() {
+    if (!grid)
+      return;
+    // A minimized window or a fullscreen camera must never replace the
+    // grid's last normal rectangle or its maximized state.
+    if (grid->visibility() == QWindow::Windowed) {
+      normal = grid->geometry();
+      maximized = false;
+    } else if (grid->visibility() == QWindow::Maximized) {
+      maximized = true;
+    }
+  }
+
+  void saveGrid() {
+    if (!grid)
+      return;
+    captureGrid();
+    if (settingsPath.isEmpty())
+      return;
+    QSettings settings(settingsPath, QSettings::IniFormat);
+    settings.setValue("normal", normal);
+    settings.setValue("maximized", maximized);
+  }
 
 public:
+  explicit Bridge(const QString &path) : settingsPath(path) {
+    if (!path.isEmpty()) {
+      QSettings settings(path, QSettings::IniFormat);
+      normal = settings.value("normal").toRect();
+      maximized = settings.value("maximized", false).toBool();
+    }
+    connect(qApp, &QCoreApplication::aboutToQuit, this, &Bridge::saveGrid);
+  }
+
+  Q_INVOKABLE void showGrid(QWindow *window, QWindow *login) {
+    if (!grid) {
+      grid = window;
+      // Read size and state together once Qt has applied the window change.
+      for (auto signal : {&QWindow::xChanged, &QWindow::yChanged,
+                          &QWindow::widthChanged, &QWindow::heightChanged})
+        connect(grid, signal, this, &Bridge::captureGrid, Qt::QueuedConnection);
+      connect(grid, &QWindow::visibilityChanged, this, &Bridge::captureGrid,
+              Qt::QueuedConnection);
+    }
+    const bool wayland = QGuiApplication::platformName().startsWith("wayland");
+    QScreen *screen = nullptr;
+    if (!wayland && normal.isValid())
+      screen = QGuiApplication::screenAt(normal.center());
+    if (!screen)
+      screen = login->screen();
+    const QRect area = screen->availableGeometry();
+    if (!normal.isValid()) {
+      normal.setSize(QSize(qMin(1360, qRound(area.width() * 0.9)),
+                           qMin(850, qRound(area.height() * 0.88))));
+      normal.moveCenter(area.center());
+    }
+    normal.setSize(
+        normal.size().boundedTo(area.size()).expandedTo(grid->minimumSize()));
+    if (!area.contains(normal))
+      normal.moveCenter(area.center());
+    if (wayland)
+      grid->resize(normal.size());
+    else
+      grid->setGeometry(normal);
+    // Give the native window a normal size before requesting maximization.
+    grid->create();
+    if (maximized)
+      grid->showMaximized();
+    else
+      grid->showNormal();
+  }
+
+  Q_INVOKABLE void hideGrid() {
+    saveGrid();
+    grid->hide();
+  }
+
   Q_INVOKABLE void enterCameraFullscreen(QWindow *window) {
     // showFullScreen() clears WindowMaximized. Keep it set so Wayland
     // compositors can restore the maximized grid when fullscreen ends.
@@ -142,14 +224,14 @@ public:
 signals:
   void eventReady(QString data);
 };
-extern "C" int run_ui(const char *qml) {
+extern "C" int run_ui(const char *qml, const char *windowSettings) {
   int argc = 1;
   char name[] = "qvrplay";
   char *argv[] = {name, nullptr};
   QGuiApplication app(argc, argv);
   app.setApplicationName("QVR Play");
   qmlRegisterType<SoftwareVideo>("QvrPlay", 1, 0, "SoftwareVideo");
-  Bridge bridge;
+  Bridge bridge(QString::fromUtf8(windowSettings));
   QQmlApplicationEngine engine;
   engine.addImageProvider("previews", new Previews());
   engine.rootContext()->setContextProperty("backend", &bridge);
