@@ -30,6 +30,8 @@ Choose **Settings → General** on the login screen or in the camera window. **A
 
 **Language** switches between English (the default) and Polski. Choose **Apply** to update the interface and calendar immediately. To switch back, choose **Ustawienia → Ogólne → English → Zastosuj**. Camera names and event descriptions come from the recorder.
 
+**Snapshot folder** sets where the player saves PNG files. Click the camera icon on any tile or press **S** for the active camera. The player captures the full frame currently in the video sink at its original stream resolution, including during replay or pause. Zoom and player controls are excluded. If no folder is set, the first click captures the frame before asking where to save it. The player remembers your choice. Clear it with **×** to ask again.
+
 **Hardware acceleration** enables VA-API for live video, replay and recording previews when available. Changing it restarts visible streams at the current playhead. A paused replay picks up the change when you resume. `QVRPLAY_SOFTWARE=1` forces software decoding for the session.
 
 **Parallel requests** sets the recorder connection’s HTTP concurrency limit from 1 to 16, with a default of 4. Changes take effect immediately. In-flight requests can finish. Choosing a recent recorder restores its saved limit. If the recorder frequently returns HTTP 503, try 2. Playback session cleanup has first priority, followed by playback and exports, then background work. Live and replay streams release their slots after startup, so the limit does not restrict the number of tiles. HTTP 429 and 503 pause the pool. Foreground GETs retry up to twice with backoff. The debug log records slot usage, queue waits and cooldowns.

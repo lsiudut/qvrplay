@@ -12,6 +12,8 @@ for image in live replay alerts downloads calendar settings login-pl settings-pl
     test -s "$dir/$image.png"
 done
 test "$(ffprobe -v error -show_entries stream=codec_name,duration -of csv=p=0 "$dir/clip.mp4")" = h264,5.000000
+test "$(ffprobe -v error -show_entries stream=codec_name,width,height -of csv=p=0 "$dir"/QVR-1-*.png)" = png,480,270
+grep -q '"snapshot_dir":' "$dir/settings.json"
 test ! -e "$dir/running.mp4" && test ! -e "$dir/queued.mp4"
 test -z "$(find "$dir" -name '.tmp*' -print)"
 grep -qx 'maximized=true' "$dir/window.ini"

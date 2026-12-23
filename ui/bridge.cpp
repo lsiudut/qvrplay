@@ -1,4 +1,6 @@
+#include <QDateTime>
 #include <QDesktopServices>
+#include <QDir>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QHash>
@@ -12,6 +14,8 @@
 #include <QQuickWindow>
 #include <QScreen>
 #include <QSettings>
+#include <QTemporaryFile>
+#include <QThreadPool>
 #include <QTimer>
 #include <QVideoFrame>
 #include <QVideoSink>
@@ -94,6 +98,9 @@ public:
 class Bridge : public QObject {
   Q_OBJECT
   QHash<int, QPointer<QVideoSink>> sinks;
+  QImage snapshot;
+  QString snapshotName;
+  QThreadPool writer;
   const QString settingsPath;
   QPointer<QWindow> grid;
   QRect normal;
@@ -125,6 +132,7 @@ class Bridge : public QObject {
 
 public:
   explicit Bridge(const QString &path) : settingsPath(path) {
+    writer.setMaxThreadCount(1);
     if (!path.isEmpty()) {
       QSettings settings(path, QSettings::IniFormat);
       normal = settings.value("normal").toRect();
@@ -187,6 +195,45 @@ public:
     QMutexLocker lock(&m.lock);
     m.previews.remove(token);
   }
+  Q_INVOKABLE QString localPath(const QUrl &url) const {
+    return url.toLocalFile();
+  }
+  Q_INVOKABLE QUrl folderUrl(const QString &path) const {
+    return QUrl::fromLocalFile(path);
+  }
+  // Capture before the folder dialog. Never re-read the sink when it closes.
+  Q_INVOKABLE bool capture(int id, int channel) {
+    auto sink = sinks.value(id);
+    if (!sink)
+      return false;
+    const auto frame = sink->videoFrame();
+    snapshot = frame.toImage();
+    if (snapshot.isNull())
+      return false;
+    const auto stamp = frame.startTime() > 0
+                           ? QDateTime::fromMSecsSinceEpoch(frame.startTime() / 1000)
+                           : QDateTime::currentDateTime();
+    snapshotName = QString("QVR-%1-%2-XXXXXX.png")
+                       .arg(channel)
+                       .arg(stamp.toString("yyyyMMdd-HHmmss-zzz"));
+    return true;
+  }
+  Q_INVOKABLE void discardSnapshot() { snapshot = {}; }
+  Q_INVOKABLE void saveSnapshot(const QString &path) {
+    if (snapshot.isNull())
+      return;
+    writer.start([this, path, name = snapshotName, image = std::move(snapshot)] {
+      QDir dir(path);
+      QTemporaryFile output(dir.filePath(name));
+      // On Linux QTemporaryFile can stay anonymous until fileName() links it.
+      const bool saved = !path.isEmpty() && dir.isAbsolute() && output.open() &&
+                         image.save(&output, "PNG") && output.flush() &&
+                         !output.fileName().isEmpty();
+      if (saved)
+        output.setAutoRemove(false);
+      emit snapshotSaved(saved);
+    });
+  }
   Q_INVOKABLE void showFolder(const QString &path) {
     QDesktopServices::openUrl(
         QUrl::fromLocalFile(QFileInfo(path).absolutePath()));
@@ -222,6 +269,7 @@ public:
     }
   }
 signals:
+  void snapshotSaved(bool saved);
   void eventReady(QString data);
 };
 extern "C" int run_ui(const char *qml, const char *windowSettings) {

@@ -112,6 +112,7 @@
                             for (let n = 0; n < 3; n++)
                                 clickControl(loginSettings, "Decrease parallel requests");
                             clickControl(loginSettings, "Polski");
+                            loginSettings.folder = dir;
                             check(app.language === "en", "Language waits for Apply");
                             clickControl(loginSettings, "Apply");
                             check(loginSettingsButton.text === "Ustawienia" && password.placeholderText === "Hasło" &&
@@ -148,6 +149,9 @@
                 });
             }
             if (stage === 0) {
+                check(snapshotDir === dir, "Snapshot directory setting");
+                pointerEvents.keyClick(Qt.Key_S, Qt.NoModifier, 1);
+                check(snapshotBusy, "Capture live frame");
                 check(app.visibility === Window.Maximized, "Restore saved maximized grid");
                 check(tiles.itemAt(0).mode.endsWith("CPU"), "Forced CPU");
                 app.showNormal();
@@ -155,6 +159,7 @@
             }
 
             if (stage === 1) {
+                check(!snapshotBusy && notice === "Snapshot saved", "Save live PNG");
                 check(app.visibility === Window.Windowed && app.width === 1200 && app.height === 730, "Restore normal grid size");
                 check(alertRows.length && alertList.itemAtIndex(0).previewLoaded, "Alarm thumbnail");
                 scene.grabToImage((r) => {

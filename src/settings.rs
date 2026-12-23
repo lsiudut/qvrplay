@@ -25,6 +25,7 @@ pub enum Language {
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct General {
+    pub snapshot_dir: String,
     pub language: Language,
     pub hardware: bool,
     pub parallel: usize,
@@ -33,6 +34,7 @@ pub struct General {
 impl Default for General {
     fn default() -> Self {
         Self {
+            snapshot_dir: String::new(),
             language: Language::En,
             hardware: true,
             parallel: 4,
@@ -44,7 +46,7 @@ impl General {
     fn load(dir: &Path) -> Self {
         fs::File::open(dir.join("settings.json"))
             .ok()
-            .and_then(|f| serde_json::from_reader(f.take(4096)).ok())
+            .and_then(|f| serde_json::from_reader(f.take(65536)).ok())
             .unwrap_or_default()
     }
 
@@ -123,10 +125,12 @@ mod tests {
         assert_eq!(General::load(dir).parallel, 4);
         fs::write(dir.join("settings.json"), br#"{"parallel":2}"#).unwrap();
         assert_eq!(General::load(dir).language, Language::En);
+        assert!(General::load(dir).snapshot_dir.is_empty());
         write_json(
             dir,
             "settings.json",
             &General {
+                snapshot_dir: "Zdjęcia".into(),
                 language: Language::Pl,
                 hardware: false,
                 parallel: 3,
@@ -137,5 +141,6 @@ mod tests {
         assert!(!loaded.hardware);
         assert_eq!(loaded.parallel, 3);
         assert_eq!(loaded.language, Language::Pl);
+        assert_eq!(loaded.snapshot_dir, "Zdjęcia");
     }
 }

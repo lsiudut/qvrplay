@@ -22,6 +22,42 @@ ApplicationWindow {
     property int parallelRequests: 4
     property bool hardwareAcceleration: true
     property bool softwareOnly: false
+    property string snapshotDir: ""
+    property bool snapshotBusy: false
+
+    function saveSettings() {
+        send({op: "settings", host: host.text.trim(), hardware: hardwareAcceleration,
+              parallel: parallelRequests, language: language, snapshot_dir: snapshotDir});
+    }
+
+    function snapshot(i) {
+        const tile = tiles.itemAt(i);
+        if (snapshotBusy || !tile?.watching)
+            return;
+        if (!backend.capture(tile.token, i + 1)) {
+            toast("No frame to save");
+            return;
+        }
+        snapshotBusy = true;
+        if (snapshotDir)
+            backend.saveSnapshot(snapshotDir);
+        else
+            firstSnapshot.open();
+    }
+
+    FolderDialog {
+        id: firstSnapshot
+        title: app.t("Choose snapshot folder")
+        onAccepted: {
+            snapshotDir = backend.localPath(selectedFolder);
+            saveSettings();
+            backend.saveSnapshot(snapshotDir);
+        }
+        onRejected: {
+            backend.discardSnapshot();
+            snapshotBusy = false;
+        }
+    }
     property string language: "en"
     property var translations: ({})
     readonly property var calendarLocale: Qt.locale(language === "pl" ? "pl_PL" : "en_GB")
@@ -697,10 +733,15 @@ ApplicationWindow {
     }
 
     Connections {
+        function onSnapshotSaved(saved) {
+            snapshotBusy = false;
+            toast(saved ? "Snapshot saved" : "Cannot save snapshot. Check the folder in Settings.");
+        }
         function onEventReady(data) {
             let e = JSON.parse(data);
             switch (e.type) {
             case "settings":
+                snapshotDir = e.general.snapshot_dir;
                 translations = e.translations;
                 language = e.general.language;
                 hardwareAcceleration = e.general.hardware;
@@ -861,6 +902,13 @@ ApplicationWindow {
         sequence: "L"
         enabled: !gridSettings.visible && connected && start > 0
         onActivated: jump(10)
+    }
+
+    Shortcut {
+        sequence: "S"
+        enabled: connected && !gridSettings.visible && active >= 0 && !snapshotBusy
+        onActivated: snapshot(active)
+        autoRepeat: false
     }
 
     Shortcut {
@@ -1614,7 +1662,7 @@ ApplicationWindow {
                     Rectangle {
                         x: 12
                         y: 12
-                        width: Math.min(tile.width - 58, titleRow.implicitWidth + 20)
+                        width: Math.max(0, Math.min(titleRow.implicitWidth + 20, captureButton.x - 18))
                         height: 28
                         radius: 6
                         color: "#c7101721"
@@ -1747,6 +1795,32 @@ ApplicationWindow {
                     }
 
                     Action {
+                        id: captureButton
+                        anchors.right: exitButton.left
+                        anchors.rightMargin: 6
+                        anchors.top: exitButton.top
+                        implicitWidth: 34
+                        implicitHeight: 29
+                        padding: 0
+                        enabled: tile.hasFrame && !app.snapshotBusy
+                        Accessible.name: app.t("Save snapshot")
+                        ToolTip.text: app.t("Save snapshot") + "  (S)"
+                        ToolTip.visible: hovered
+                        ToolTip.delay: 450
+                        onClicked: app.snapshot(tile.index)
+                        contentItem: Item {
+                            Rectangle {
+                                anchors.centerIn: parent
+                                width: 18; height: 13; radius: 3
+                                color: "transparent"; border.color: ink
+                                Rectangle { anchors.centerIn: parent; width: 7; height: 7; radius: 4; color: "transparent"; border.color: ink }
+                                Rectangle { anchors.horizontalCenter: parent.horizontalCenter; y: -2; width: 8; height: 2; radius: 1; color: ink }
+                            }
+                        }
+                    }
+
+                    Action {
+                        id: exitButton
                         anchors.right: parent.right
                         anchors.top: parent.top
                         anchors.margins: 10
@@ -2665,7 +2739,7 @@ ApplicationWindow {
             nameFilters: [app.t("MP4 video (*.mp4)")]
             defaultSuffix: "mp4"
             onAccepted: {
-                enqueue(cameras[active], decodeURIComponent(selectedFile.toString().replace(/^file:\/\//, "")), markIn, markOut);
+                enqueue(cameras[active], backend.localPath(selectedFile), markIn, markOut);
             }
         }
 
@@ -2714,14 +2788,16 @@ ApplicationWindow {
         property int limit: 4
         property bool hardware: true
         property string selectedLanguage: "en"
-        readonly property bool dirty: selectedLanguage !== app.language || limit !== app.parallelRequests || hardware !== app.hardwareAcceleration
+        property string folder: ""
+        readonly property bool dirty: folder !== app.snapshotDir || selectedLanguage !== app.language || limit !== app.parallelRequests || hardware !== app.hardwareAcceleration
 
         function apply() {
             let restart = hardware !== app.hardwareAcceleration;
             app.parallelRequests = limit;
             app.hardwareAcceleration = hardware;
             app.language = selectedLanguage;
-            app.send({op: "settings", host: host.text.trim(), hardware: hardware, parallel: limit, language: selectedLanguage});
+            app.snapshotDir = folder;
+            app.saveSettings();
             if (restart && app.connected && !app.pausedAt)
                 app.revision++;
             close();
@@ -2729,12 +2805,13 @@ ApplicationWindow {
 
         anchors.centerIn: parent
         width: 376
-        height: 418
-        padding: 22
+        height: 470
+        padding: 18
         modal: true
         focus: true
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         onAboutToShow: {
+            folder = app.snapshotDir;
             selectedLanguage = app.language;
             limit = app.parallelRequests;
             hardware = app.hardwareAcceleration;
@@ -2884,9 +2961,44 @@ ApplicationWindow {
                 wrapMode: Text.WordWrap
                 text: app.t("Allow 1–16 simultaneous requests to the recorder. Default is 4. Try 2 if the recorder reports HTTP 503.")
             }
+            FolderDialog {
+                id: chooseFolder
+                title: app.t("Choose snapshot folder")
+                onAccepted: settingsPopup.folder = backend.localPath(selectedFolder)
+            }
             RowLayout {
                 Layout.fillWidth: true
-                Layout.topMargin: 8
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+                    Txt { text: app.t("Snapshot folder"); font.weight: Font.DemiBold }
+                    Caption {
+                        Layout.fillWidth: true
+                        elide: Text.ElideMiddle
+                        text: settingsPopup.folder || app.t("Ask on first snapshot")
+                        ToolTip.visible: folderHover.hovered && truncated
+                        ToolTip.text: text.replace(/</g, "&lt;")
+                        HoverHandler { id: folderHover }
+                    }
+                }
+                Action {
+                    text: app.t("Choose…")
+                    onClicked: {
+                        if (settingsPopup.folder)
+                            chooseFolder.currentFolder = backend.folderUrl(settingsPopup.folder);
+                        chooseFolder.open();
+                    }
+                }
+                Action {
+                    text: "×"
+                    visible: !!settingsPopup.folder
+                    Accessible.name: app.t("Clear snapshot folder")
+                    onClicked: settingsPopup.folder = ""
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 4
                 Item { Layout.fillWidth: true }
                 Action {
                     text: app.t("Cancel")
