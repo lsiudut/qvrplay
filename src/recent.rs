@@ -1,4 +1,4 @@
-// The cache deliberately has no access to the login request or session.
+// The recorder history deliberately has no access to the login request or session.
 use crate::qvr::address;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -28,33 +28,29 @@ fn is_default_parallel(value: &usize) -> bool {
     *value == default_parallel()
 }
 
-pub fn directory() -> Option<PathBuf> {
-    xdg_directory("XDG_CACHE_HOME", ".cache")
-}
-
 pub fn window_directory() -> Option<PathBuf> {
     #[cfg(feature = "smoke")]
     if *crate::demo::ENABLED {
         return env::var_os("QVRPLAY_SMOKE_DIR").map(PathBuf::from);
     }
-    let dir = xdg_directory("XDG_STATE_HOME", ".local/state")?;
+    let dir = directory()?;
     create_private_directory(&dir).ok()?;
     Some(dir)
 }
 
-fn xdg_directory(variable: &str, fallback: &str) -> Option<PathBuf> {
+pub fn directory() -> Option<PathBuf> {
     if *crate::demo::ENABLED || (cfg!(feature = "smoke") && env::var_os("QVRPLAY_PROBE").is_some())
     {
         return None;
     }
-    let base = env::var_os(variable)
+    let base = env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| {
             env::var_os("HOME")
                 .map(PathBuf::from)
                 .filter(|p| p.is_absolute())
-                .map(|p| p.join(fallback))
+                .map(|p| p.join(".local/state"))
         })?;
     Some(base.join("qvrplay"))
 }
@@ -145,7 +141,7 @@ mod tests {
     }
 
     #[test]
-    fn malformed_cache_recovers_and_evicts_oldest() {
+    fn malformed_history_recovers_and_evicts_oldest() {
         let d = tempfile::tempdir().unwrap();
         let dir = d.path();
         fs::write(dir.join(FILE), b"[{").unwrap();
