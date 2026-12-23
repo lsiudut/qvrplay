@@ -52,6 +52,9 @@ pub struct General {
     pub theme: Theme,
     pub accent: Accent,
     pub keep_streams: bool,
+    pub animations: bool,
+    pub show_timestamp: bool,
+    pub show_bitrate: bool,
     pub hardware: bool,
     pub parallel: usize,
 }
@@ -64,6 +67,9 @@ impl Default for General {
             theme: Theme::Dark,
             accent: Accent::Green,
             keep_streams: false,
+            animations: true,
+            show_timestamp: true,
+            show_bitrate: false,
             hardware: true,
             parallel: 4,
         }
@@ -156,6 +162,9 @@ mod tests {
         assert_eq!(General::load(dir).theme, Theme::Dark);
         assert_eq!(General::load(dir).accent, Accent::Green);
         assert!(!General::load(dir).keep_streams);
+        assert!(General::load(dir).animations);
+        assert!(General::load(dir).show_timestamp);
+        assert!(!General::load(dir).show_bitrate);
         assert!(General::load(dir).snapshot_dir.is_empty());
         write_json(
             dir,
@@ -166,6 +175,9 @@ mod tests {
                 theme: Theme::Light,
                 accent: Accent::Violet,
                 keep_streams: true,
+                animations: false,
+                show_timestamp: false,
+                show_bitrate: true,
                 hardware: false,
                 parallel: 3,
             },
@@ -178,6 +190,9 @@ mod tests {
         assert_eq!(loaded.theme, Theme::Light);
         assert_eq!(loaded.accent, Accent::Violet);
         assert!(loaded.keep_streams);
+        assert!(!loaded.animations);
+        assert!(!loaded.show_timestamp);
+        assert!(loaded.show_bitrate);
         assert_eq!(loaded.snapshot_dir, "Zdjęcia");
     }
 }

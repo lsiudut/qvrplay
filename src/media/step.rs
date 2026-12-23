@@ -35,6 +35,24 @@ impl Buffer {
         }
     }
 
+    // Measure compressed video on the media clock. Replay pre-roll can
+    // overlap sessions and B-frames can arrive out of presentation order.
+    fn bitrate(&self, at: i64) -> Option<i64> {
+        let packets: std::collections::BTreeMap<_, _> = self
+            .packets
+            .iter()
+            .filter(|f| f.stamp <= at && at.abs_diff(f.stamp) <= 2000)
+            .map(|f| (f.stamp, f.bytes.len() as i64))
+            .collect();
+        let (&first, _) = packets.first_key_value()?;
+        let span = at - first;
+        if span < 500 || !packets.contains_key(&at) {
+            return None;
+        }
+        // The first sample provides the lower time boundary.
+        Some(packets.values().skip(1).sum::<i64>() * 8000 / span)
+    }
+
     fn packets_from_keyframe(&self, at: i64, direction: i32) -> Vec<Arc<Frame>> {
         // Leave the preceding GOP available when stepping back from an IDR.
         let Some(start) = self
@@ -77,6 +95,17 @@ pub struct History {
 }
 
 impl History {
+    pub fn bitrate(&self, at: i64) -> i64 {
+        for buffer in [&self.recent, &self.archive] {
+            if let Ok(buffer) = buffer.try_lock()
+                && let Some(rate) = buffer.bitrate(at)
+            {
+                return rate;
+            }
+        }
+        0
+    }
+
     // Keep a decodable prefix available for immediate playback and for a
     // second pause while the replacement recording is still opening.
     pub(super) fn resume_from(&self, previous: &History, at: i64) -> Vec<Arc<Frame>> {
@@ -248,6 +277,20 @@ mod tests {
             hevc,
             bytes: vec![0, 0, 0, 1, nal, 1],
         })
+    }
+
+    #[test]
+    fn bitrate_uses_media_time_and_ignores_duplicates_future_and_old_packets() {
+        let mut b = Buffer::default();
+        for t in [10, 1000, 2000, 1500, 2000, 2500, 3000, 3500] {
+            b.push(packet(t, 0x41, false));
+        }
+        assert_eq!(b.bitrate(3000), Some(4 * 6 * 8 / 2));
+        assert_eq!(b.bitrate(2900), None);
+        assert_eq!(b.bitrate(10), None);
+        let history = History::default();
+        *history.archive.lock().unwrap() = b;
+        assert_eq!(history.bitrate(3000), 96);
     }
 
     #[test]

@@ -22,6 +22,7 @@
 #include <QWindow>
 
 extern "C" void request(const char *);
+extern "C" int64_t video_bitrate(int, int64_t);
 extern "C" char *poll_event();
 extern "C" void release_event(char *);
 
@@ -262,6 +263,13 @@ public:
   Q_INVOKABLE qint64 frameTime(int id) const {
     const auto sink = sinks.value(id);
     return sink ? sink->videoFrame().startTime() / 1000 : 0;
+  }
+  Q_INVOKABLE qint64 bitrate(int id, qint64 stamp) const {
+    return video_bitrate(id, stamp);
+  }
+  Q_INVOKABLE void clearFrame(int id) {
+    if (auto sink = sinks.value(id))
+      sink->setVideoFrame({});
   }
   Q_INVOKABLE qint64 freeze(int id) {
     // Drop any in-flight delivery and keep the exact image in the sink.

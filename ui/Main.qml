@@ -9,6 +9,9 @@ ApplicationWindow {
     id: app
 
     property bool keepStreams: false
+    property bool animations: true
+    property bool showTimestamp: true
+    property bool showBitrate: false
     property string themeName: "dark"
     property string accentName: "green"
     property var previewSettings: null
@@ -49,21 +52,26 @@ ApplicationWindow {
     property bool softwareOnly: false
     property string snapshotDir: ""
     property bool snapshotBusy: false
+    property var snapshotTarget: null
 
     function saveSettings() {
         send({op: "settings", host: host.text.trim(), hardware: hardwareAcceleration,
               parallel: parallelRequests, language: language, snapshot_dir: snapshotDir,
-              theme: themeName, accent: accentName, keep_streams: keepStreams});
+              theme: themeName, accent: accentName, keep_streams: keepStreams,
+              animations: animations, show_timestamp: showTimestamp, show_bitrate: showBitrate});
     }
 
     function snapshot(i) {
         const tile = tiles.itemAt(i);
         if (snapshotBusy || !tile?.watching)
             return;
-        if (!backend.capture(tile.token, i + 1)) {
+        tile.snapshotResult = 0;
+        if (!tile.hasFrame || !backend.capture(tile.token, i + 1)) {
+            tile.snapshotFeedback(false);
             toast("No frame to save");
             return;
         }
+        snapshotTarget = tile;
         snapshotBusy = true;
         if (snapshotDir)
             backend.saveSnapshot(snapshotDir);
@@ -81,6 +89,7 @@ ApplicationWindow {
         }
         onRejected: {
             backend.discardSnapshot();
+            snapshotTarget = null;
             snapshotBusy = false;
         }
     }
@@ -622,6 +631,7 @@ ApplicationWindow {
         } else {
             gridVisibility = app.visibility;
             active = i;
+            wall.expandingIndex = i;
             solo = i;
             if (gridVisibility !== Window.FullScreen)
                 backend.enterCameraFullscreen(app);
@@ -679,12 +689,14 @@ ApplicationWindow {
                     pendingSteps = 0;
                     toast(app.message(e.error || "No adjacent frame available"));
                 } else {
-                    tile.status = e.error || "No adjacent frame available";
+                    tile.blankReplay(e.error || "No adjacent frame available");
                 }
                 return;
             }
+            tile.replayBlank = false;
             tile.mode = "Paused";
             tile.status = "";
+            tile.updateStats();
             if (!primary)
                 return;
             pausedAt = e.stamp;
@@ -921,6 +933,8 @@ ApplicationWindow {
 
     Connections {
         function onSnapshotSaved(saved) {
+            snapshotTarget?.snapshotFeedback(saved);
+            snapshotTarget = null;
             snapshotBusy = false;
             toast(saved ? "Snapshot saved" : "Cannot save snapshot. Check the folder in Settings.");
         }
@@ -933,6 +947,9 @@ ApplicationWindow {
                 language = e.general.language;
                 hardwareAcceleration = e.general.hardware;
                 keepStreams = e.general.keep_streams;
+                animations = e.general.animations;
+                showTimestamp = e.general.show_timestamp;
+                showBitrate = e.general.show_bitrate;
                 themeName = e.general.theme;
                 accentName = e.general.accent;
                 parallelRequests = e.general.parallel;
@@ -1397,7 +1414,8 @@ ApplicationWindow {
         Rectangle {
             id: head
 
-            visible: connected && solo < 0
+            enabled: solo < 0
+            visible: connected && wall.expansion < 1
             width: parent.width
             height: 56
             color: panel
@@ -1479,6 +1497,7 @@ ApplicationWindow {
                         downloads = [];
                         drawer = "";
                         healthToken = 0;
+                        snapshotTarget = null;
                         cameras = [];
                         backend.hideGrid();
                         connected = false;
@@ -1498,7 +1517,8 @@ ApplicationWindow {
         Rectangle {
             id: rail
 
-            visible: connected && solo < 0
+            enabled: solo < 0
+            visible: connected && wall.expansion < 1
             width: 206
             anchors.top: head.bottom
             anchors.bottom: parent.bottom
@@ -1650,16 +1670,25 @@ ApplicationWindow {
         Item {
             id: wall
 
-            property int cols: solo >= 0 ? 1 : Math.max(1, Math.ceil(Math.sqrt(order.length)))
-            property int rows: solo >= 0 ? 1 : Math.max(1, Math.ceil(order.length / cols))
+            // Keep grid coordinates stable while the native window changes
+            // size. Only the selected tile moves, using its existing sink.
+            property int expandingIndex: -1
+            property real expansion: solo >= 0 ? 1 : 0
+            Behavior on expansion {
+                enabled: app.animations
+                NumberAnimation { duration: 240; easing.type: Easing.InOutCubic }
+            }
+            property int cols: Math.max(1, Math.ceil(Math.sqrt(order.length)))
+            property int rows: Math.max(1, Math.ceil(order.length / cols))
             property real cw: width / cols
             property real ch: height / rows
 
             visible: connected
-            x: solo < 0 ? rail.width + 8 : 0
-            y: solo < 0 ? head.height + 8 : 0
-            width: parent.width - x - (solo < 0 ? 8 + inspector.width : 0)
-            height: parent.height - y - (solo < 0 ? footer.height + 8 : 0)
+            z: expansion > 0 ? 1 : 0
+            x: rail.width + 8
+            y: head.height + 8
+            width: parent.width - x - 8 - inspector.width
+            height: parent.height - y - footer.height - 8
 
             Column {
                 anchors.centerIn: parent
@@ -1708,9 +1737,10 @@ ApplicationWindow {
 
                     required property int index
                     required property var modelData
-                    property int slot: solo >= 0 ? 0 : order.indexOf(index)
+                    property int slot: order.indexOf(index)
+                    readonly property real expanded: wall.expandingIndex === index ? wall.expansion : 0
                     readonly property bool backgroundFeed: solo >= 0 && solo !== index
-                    property bool watching: connected && order.includes(index) && (!backgroundFeed || app.keepStreams)
+                    property bool watching: connected && order.includes(index) && (!backgroundFeed || app.keepStreams || wall.expansion < 1)
                     property bool requestedSub: false
                     property int token: 0
                     property int stepToken: 0
@@ -1724,7 +1754,51 @@ ApplicationWindow {
                     property bool liveSession: false
                     property bool recovering: false
                     property string mode: ""
-                    readonly property bool hasFrame: video.sourceRect.width > 0
+                    property bool replayBlank: false
+                    readonly property bool hasFrame: !replayBlank && video.sourceRect.width > 0
+                    property int snapshotResult: 0
+                    function snapshotFeedback(saved) {
+                        snapshotResult = saved ? 1 : -1;
+                        resetCapture.restart();
+                    }
+                    Timer {
+                        id: resetCapture
+                        interval: 2200
+                        onTriggered: tile.snapshotResult = 0
+                    }
+
+                    property double frameStamp: 0
+                    property double bitsPerSecond: 0
+                    property double measuredAt: 0
+                    function updateStats() {
+                        frameStamp = hasFrame && visible && (app.showTimestamp || app.showBitrate)
+                            ? backend.frameTime(token) : 0;
+                        if (!frameStamp || !app.showBitrate) {
+                            measuredAt = 0;
+                            bitsPerSecond = 0;
+                        } else if (!bitsPerSecond || Math.abs(frameStamp - measuredAt) >= 1000 || app.pausedAt) {
+                            const rate = backend.bitrate(token, frameStamp);
+                            if (rate || app.pausedAt) {
+                                bitsPerSecond = rate;
+                                measuredAt = frameStamp;
+                            }
+                        }
+                    }
+                    Timer {
+                        interval: 250
+                        repeat: true
+                        triggeredOnStart: true
+                        running: tile.visible && tile.hasFrame && !app.pausedAt &&
+                                 (app.showTimestamp || app.showBitrate)
+                        onTriggered: tile.updateStats()
+                    }
+                    Connections {
+                        target: app
+                        function onShowTimestampChanged() { tile.updateStats() }
+                        function onShowBitrateChanged() { tile.updateStats() }
+                    }
+                    onVisibleChanged: updateStats()
+                    onHasFrameChanged: updateStats()
                     property string status: ""
                     property real zoom: 1
                     // Store the focus in image coordinates, excluding letterboxing.
@@ -1772,6 +1846,7 @@ ApplicationWindow {
                         }
                         mode = "Paused";
                         status = "";
+                        updateStats();
                     }
 
                     Timer {
@@ -1806,7 +1881,21 @@ ApplicationWindow {
                         return stepToken;
                     }
 
+                    function blankReplay(message) {
+                        replayBlank = true;
+                        backend.clearFrame(token);
+                        mode = "";
+                        status = message;
+                    }
+
                     function streamEvent(e) {
+                        if (!liveSession && (e.error || e.gap)) {
+                            if (!e.gap)
+                                backend.freeze(token);
+                            blankReplay(e.error || "No recording");
+                            return;
+                        }
+                        replayBlank = false;
                         if (liveSession && !app.start) {
                             if (e.error && (mode || recovering)) {
                                 recovering = true;
@@ -1869,6 +1958,9 @@ ApplicationWindow {
                             backend.attach(token, video.videoSink);
                             status = "Connecting…";
                         }
+                        replayBlank = false;
+                        measuredAt = 0;
+                        bitsPerSecond = 0;
                         requestedSub = sub;
                         liveSession = !app.start;
                         if (!liveSession)
@@ -1887,12 +1979,14 @@ ApplicationWindow {
                         });
                     }
 
-                    x: (slot % wall.cols) * wall.cw + 3
-                    y: Math.floor(slot / wall.cols) * wall.ch + 3
-                    width: wall.cw - 6
-                    height: wall.ch - 6
-                    visible: watching && !backgroundFeed
-                    color: "#05080b"
+                    x: (1 - expanded) * (slot % wall.cols) * wall.cw - expanded * wall.x + 3
+                    y: (1 - expanded) * Math.floor(slot / wall.cols) * wall.ch - expanded * wall.y + 3
+                    width: (1 - expanded) * wall.cw + expanded * scene.width - 6
+                    height: (1 - expanded) * wall.ch + expanded * scene.height - 6
+                    z: expanded
+                    visible: watching && (!backgroundFeed || wall.expansion < 1)
+                    enabled: !backgroundFeed
+                    color: replayBlank ? "black" : "#05080b"
                     radius: 8
                     onWatchingChanged: {
                         if (watching)
@@ -1938,6 +2032,7 @@ ApplicationWindow {
 
                     Item {
                         id: viewport
+                        visible: !tile.replayBlank
                         anchors.fill: parent
                         anchors.margins: 3
                         clip: true
@@ -1972,6 +2067,8 @@ ApplicationWindow {
                         anchors.centerIn: parent
                         color: "#dce6f3"
                         text: app.message(tile.status)
+                        font.pixelSize: tile.replayBlank ? 15 : 12
+                        font.weight: tile.replayBlank ? Font.DemiBold : Font.Medium
                         visible: !!text
                         width: parent.width - 32
                         wrapMode: Text.WordWrap
@@ -2043,6 +2140,43 @@ ApplicationWindow {
 
                     }
 
+                    Rectangle {
+                        id: statistics
+                        x: 12
+                        y: 44
+                        visible: tile.hasFrame && ((app.showTimestamp && tile.frameStamp > 0) || app.showBitrate)
+                        color: light ? "#eaffffff" : "#c7101721"
+                        radius: 6
+                        width: Math.min(Math.max(0, tile.width - 24), statsRow.implicitWidth + 18)
+                        height: 23
+                        clip: true
+                        Row {
+                            id: statsRow
+                            x: 9
+                            spacing: 10
+                            Caption {
+                                id: stampText
+                                height: 23
+                                visible: app.showTimestamp && tile.frameStamp > 0
+                                font.family: "monospace"
+                                color: ink
+                                text: visible ? Qt.formatDateTime(new Date(tile.frameStamp),
+                                    (tile.width >= 330 ? "yyyy-MM-dd " : "") +
+                                    (app.pausedAt ? "HH:mm:ss.zzz" : "HH:mm:ss")) : ""
+                            }
+                            Caption {
+                                id: bitrateText
+                                height: 23
+                                visible: app.showBitrate
+                                font.weight: Font.DemiBold
+                                color: accentInk
+                                text: !tile.bitsPerSecond ? "— kb/s" : tile.bitsPerSecond < 1000000 ?
+                                    Math.round(tile.bitsPerSecond / 1000) + " kb/s" :
+                                    (tile.bitsPerSecond / 1000000).toLocaleString(app.calendarLocale, "f", 2) + " Mb/s"
+                            }
+                        }
+                    }
+
                     MouseArea {
                         property point down
                         property point origin
@@ -2077,7 +2211,7 @@ ApplicationWindow {
 
                     Loader {
                         objectName: "overview"
-                        active: solo === tile.index && tile.watching && tile.zoom > 1 &&
+                        active: solo === tile.index && tile.expanded === 1 && tile.watching && tile.zoom > 1 &&
                                 tile.hasFrame && tile.picture.width > 0 && tile.picture.height > 0
                         anchors.right: parent.right
                         anchors.bottom: parent.bottom
@@ -2154,6 +2288,8 @@ ApplicationWindow {
                         implicitWidth: 34
                         implicitHeight: 29
                         padding: 0
+                        leftPadding: 0
+                        rightPadding: 0
                         enabled: tile.hasFrame && !app.snapshotBusy
                         Accessible.name: app.t("Save snapshot")
                         ToolTip.text: app.t("Save snapshot") + "  (S)"
@@ -2162,11 +2298,25 @@ ApplicationWindow {
                         onClicked: app.snapshot(tile.index)
                         contentItem: Item {
                             Rectangle {
+                                visible: !tile.snapshotResult
                                 anchors.centerIn: parent
                                 width: 18; height: 13; radius: 3
                                 color: "transparent"; border.color: ink
                                 Rectangle { anchors.centerIn: parent; width: 7; height: 7; radius: 4; color: "transparent"; border.color: ink }
                                 Rectangle { anchors.horizontalCenter: parent.horizontalCenter; y: -2; width: 8; height: 2; radius: 1; color: ink }
+                            }
+                            Rectangle {
+                                anchors.fill: parent
+                                visible: !!tile.snapshotResult
+                                radius: 7
+                                color: tile.snapshotResult > 0 ? "#117555" : "#bb2943"
+                                Txt {
+                                    anchors.centerIn: parent
+                                    text: tile.snapshotResult > 0 ? "✓" : "×"
+                                    color: "white"
+                                    font.weight: Font.Bold
+                                    font.pixelSize: 20
+                                }
                             }
                         }
                     }
@@ -2198,7 +2348,8 @@ ApplicationWindow {
         }
 
         Rectangle {
-            visible: connected && solo >= 0
+            visible: connected && solo >= 0 && wall.expansion === 1
+            z: 2
             anchors.bottom: parent.bottom
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottomMargin: 20
@@ -2229,7 +2380,8 @@ ApplicationWindow {
         Rectangle {
             id: inspector
 
-            visible: connected && solo < 0 && drawer !== ""
+            enabled: solo < 0
+            visible: connected && wall.expansion < 1 && drawer !== ""
             width: visible ? Math.min(364, Math.floor(app.width * 0.36)) : 0
             anchors.right: parent.right
             anchors.top: head.bottom
@@ -2582,7 +2734,8 @@ ApplicationWindow {
         Rectangle {
             id: footer
 
-            visible: connected && solo < 0
+            enabled: solo < 0
+            visible: connected && wall.expansion < 1
             anchors.left: rail.right
             anchors.right: parent.right
             anchors.bottom: parent.bottom
@@ -3169,6 +3322,7 @@ ApplicationWindow {
 
         Rectangle {
             visible: !!notice
+            z: 3
             anchors.horizontalCenter: parent.horizontalCenter
             y: peek.visible ? peek.y - height - 8 : app.height - 225
             width: message.implicitWidth + 28
@@ -3350,12 +3504,16 @@ ApplicationWindow {
         property int limit: 4
         property bool hardware: true
         property bool keep: false
+        property bool animate: true
+        property bool timestamp: true
+        property bool bitrate: false
         property string themeChoice: "dark"
         property string accentChoice: "green"
         property string selectedLanguage: "en"
         property string folder: ""
         readonly property bool dirty: folder !== app.snapshotDir || selectedLanguage !== app.language ||
             limit !== app.parallelRequests || hardware !== app.hardwareAcceleration ||
+            animate !== app.animations || timestamp !== app.showTimestamp || bitrate !== app.showBitrate ||
             keep !== app.keepStreams || themeChoice !== app.themeName || accentChoice !== app.accentName
 
         function apply() {
@@ -3363,6 +3521,9 @@ ApplicationWindow {
             app.parallelRequests = limit;
             app.hardwareAcceleration = hardware;
             app.keepStreams = keep;
+            app.animations = animate;
+            app.showTimestamp = timestamp;
+            app.showBitrate = bitrate;
             app.themeName = themeChoice;
             app.accentName = accentChoice;
             app.language = selectedLanguage;
@@ -3386,6 +3547,9 @@ ApplicationWindow {
             limit = app.parallelRequests;
             hardware = app.hardwareAcceleration;
             keep = app.keepStreams;
+            animate = app.animations;
+            timestamp = app.showTimestamp;
+            bitrate = app.showBitrate;
             themeChoice = app.themeName;
             accentChoice = app.accentName;
             settingsTabs.currentIndex = 0;
@@ -3566,11 +3730,11 @@ ApplicationWindow {
                 visible: settingsTabs.currentIndex === 1
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                spacing: 12
+                spacing: 4
                 Txt {
                     text: app.t("Theme")
                     font.weight: Font.DemiBold
-                    Layout.topMargin: 8
+                    Layout.topMargin: 0
                 }
                 RowLayout {
                     Layout.fillWidth: true
@@ -3583,7 +3747,7 @@ ApplicationWindow {
                             readonly property bool night: modelData === "dark"
                             Layout.fillWidth: true
                             Layout.preferredWidth: 1
-                            Layout.preferredHeight: 118
+                            Layout.preferredHeight: 96
                             text: app.t(night ? "Dark" : "Light")
                             checked: settingsPopup.themeChoice === modelData
                             Accessible.checkable: true
@@ -3596,11 +3760,11 @@ ApplicationWindow {
                                 border.color: themeCard.checked ? accentInk : line
                             }
                             contentItem: Column {
-                                spacing: 8
-                                topPadding: 8
+                                spacing: 4
+                                topPadding: 3
                                 Rectangle {
                                     width: parent.width - 16
-                                    height: 70
+                                    height: 60
                                     anchors.horizontalCenter: parent.horizontalCenter
                                     radius: 5
                                     color: themeCard.night ? "#101620" : "#ffffff"
@@ -3621,14 +3785,14 @@ ApplicationWindow {
                                             Rectangle {
                                                 required property int index
                                                 width: (themeCard.width - 80) / 2
-                                                height: 23; radius: 3
+                                                height: 18; radius: 3
                                                 color: themeCard.night ? "#2b384b" : "#e2eaf3"
                                                 border.color: index === 0 ? accent : "transparent"
                                                 border.width: 2
                                             }
                                         }
                                     }
-                                    Rectangle { x: 42; y: 60; width: parent.width - 50; height: 4; radius: 2; color: accent }
+                                    Rectangle { x: 42; y: 50; width: parent.width - 50; height: 4; radius: 2; color: accent }
                                 }
                                 Txt {
                                     anchors.horizontalCenter: parent.horizontalCenter
@@ -3642,7 +3806,7 @@ ApplicationWindow {
                 }
                 RowLayout {
                     Layout.fillWidth: true
-                    Layout.topMargin: 10
+                    Layout.topMargin: 4
                     Txt { text: app.t("Accent color"); font.weight: Font.DemiBold; Layout.fillWidth: true }
                     Txt { text: app.t(app.scheme.name); color: accentInk }
                 }
@@ -3655,7 +3819,7 @@ ApplicationWindow {
                             required property string modelData
                             Layout.fillWidth: true
                             Layout.preferredWidth: 1
-                            Layout.preferredHeight: 44
+                            Layout.preferredHeight: 38
                             padding: 4
                             Accessible.name: app.t(app.accents[modelData].name)
                             ToolTip.visible: hovered
@@ -3684,7 +3848,34 @@ ApplicationWindow {
                         }
                     }
                 }
-                Item { Layout.fillHeight: true }
+                Rectangle { Layout.fillWidth: true; height: 1; color: line }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Txt { text: app.t("Animate fullscreen"); Layout.fillWidth: true }
+                    SettingSwitch {
+                        Accessible.name: app.t("Animate fullscreen")
+                        checked: settingsPopup.animate
+                        onToggled: settingsPopup.animate = checked
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Txt { text: app.t("Show stream timestamp"); Layout.fillWidth: true }
+                    SettingSwitch {
+                        Accessible.name: app.t("Show stream timestamp")
+                        checked: settingsPopup.timestamp
+                        onToggled: settingsPopup.timestamp = checked
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Txt { text: app.t("Show video bitrate"); Layout.fillWidth: true }
+                    SettingSwitch {
+                        Accessible.name: app.t("Show video bitrate")
+                        checked: settingsPopup.bitrate
+                        onToggled: settingsPopup.bitrate = checked
+                    }
+                }
             }
 
             RowLayout {

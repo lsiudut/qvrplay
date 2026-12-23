@@ -42,6 +42,20 @@
         }
     }
 
+    property bool sawExpansion: false
+    property bool sawRetraction: false
+    Connections {
+        target: wall
+        function onExpansionChanged() {
+            if (wall.expansion > 0 && wall.expansion < 1) {
+                if (solo >= 0)
+                    sawExpansion = true;
+                else
+                    sawRetraction = true;
+            }
+        }
+    }
+
     property bool sawProgress: false
     Connections {
         function onEventReady(data) {
@@ -247,6 +261,8 @@
             }
             if (stage === 0) {
                 checkHealth();
+                check(app.animations && app.showTimestamp && !app.showBitrate &&
+                      tiles.itemAt(0).frameStamp > 0, "Default video overlays");
                 check(snapshotDir === dir, "Snapshot directory setting");
                 pointerEvents.keyClick(Qt.Key_S, Qt.NoModifier, 1);
                 check(snapshotBusy, "Capture live frame");
@@ -257,7 +273,11 @@
             }
 
             if (stage === 1) {
-                check(!snapshotBusy && notice === "Snapshot saved", "Save live PNG");
+                check(!snapshotBusy && notice === "Snapshot saved" && tiles.itemAt(0).snapshotResult === 1,
+                      "Green check for a successful live snapshot");
+                snapshotDir = dir + "/missing-folder";
+                snapshot(1);
+                snapshotDir = dir;
                 check(app.visibility === Window.Windowed && app.width === 1200 && app.height === 730, "Restore normal grid size");
                 check(alertRows.length && alertList.itemAtIndex(0).previewLoaded, "Alarm thumbnail");
                 scene.grabToImage((r) => {
@@ -284,7 +304,19 @@
             }
             if (stage === 2) {
                 check(order[2] === 0, "Reorder");
+                check(!snapshotBusy && tiles.itemAt(1).snapshotResult === -1 &&
+                      !tiles.itemAt(0).snapshotResult, "Failed save marks the source camera only");
+                const interrupted = tiles.itemAt(2);
+                interrupted.streamEvent({gap:true});
+                check(interrupted.replayBlank && !interrupted.hasFrame &&
+                      interrupted.status === "No recording", "Black tile during an interruption");
+                interrupted.streamEvent({label:"Replay"});
+                const ended = tiles.itemAt(3);
+                ended.streamEvent({error: "End of recording"});
+                check(ended.replayBlank && !ended.hasFrame && !backend.frameTime(ended.token),
+                      "Clear old replay image and timestamp at end of recording");
                 check(hoverStarts === 1 && peek.visible && timelineImage.status === Image.Ready && app.start === markIn + 10000, "Preview without seeking");
+                pointerEvents.mouseMove(head, 100, 25, 1, Qt.NoButton, Qt.NoModifier);
                 enqueue(cameras[1], dir + "/running.mp4", now - 180000, now);
                 enqueue(cameras[2], dir + "/queued.mp4", now - 10000, now);
                 // A local export can finish before the next UI tick.
@@ -296,6 +328,10 @@
             }
             if (stage === 3) {
                 check(sawProgress, "Export progress");
+                check(tiles.itemAt(2).hasFrame && !tiles.itemAt(2).replayBlank,
+                      "Restore the image when the same replay continues");
+                check(tiles.itemAt(3).replayBlank && !backend.frameTime(tiles.itemAt(3).token) &&
+                      !tiles.itemAt(1).snapshotResult, "No late frames after recording ends and reset snapshot feedback");
                 check(downloads[0].status === "Cancelled" && downloads[1].status === "Cancelled" && downloads[2].status === "Saved", "Queue");
                 check(transfers.itemAtIndex(0).displayedStatus.startsWith("Anulowano") && transfers.itemAtIndex(2).displayedStatus.startsWith("Zapisano"), "Visible download state");
                 scene.grabToImage((r) => {
@@ -339,6 +375,9 @@
             }
             if (stage === 5) {
                 check(solo === -1 && app.visibility === Window.Windowed, "Restore windowed grid");
+                check(sawExpansion && sawRetraction && wall.expansion === 0 &&
+                      tiles.itemAt(0).x === 3 && tiles.itemAt(0).y === wall.ch + 3,
+                      "Animate both ways and restore the reordered grid slot");
                 app.width = 1160;
                 app.height = 700;
             }
@@ -426,9 +465,12 @@
                         checkThemeCards();
                         clickControl(gridSettings, "Light");
                         clickControl(gridSettings, "Blue");
+                        clickControl(gridSettings, "Show stream timestamp");
+                        check(!gridSettings.timestamp, "Disable timestamp in settings");
                         check(app.light && app.scheme.name === "Blue", "Live theme preview");
                         clickControl(gridSettings, "Cancel");
-                        check(!app.light && app.accentName === "green", "Revert colors on Cancel");
+                        check(!app.light && app.accentName === "green" && app.showTimestamp,
+                              "Revert colors and timestamp on Cancel");
                         check(app.language === "pl", "Cancel language");
                         check(!gridSettings.visible && parallelRequests === 1, "Cancel settings");
                         gridSettingsButton.clicked();
@@ -444,11 +486,14 @@
                 clickControl(gridSettings, "Appearance");
                 clickControl(gridSettings, "Light");
                 clickControl(gridSettings, "Violet");
+                clickControl(gridSettings, "Show video bitrate");
+                clickControl(gridSettings, "Animate fullscreen");
                 gridSettings.contentItem.parent.grabToImage(image => {
                     checkThemeCards();
                     check(image.saveToFile(dir + "/appearance.png"), "Appearance screenshot");
                     clickControl(gridSettings, "Apply");
-                    check(app.light && app.accentName === "violet", "Apply light theme and accent");
+                    check(app.light && app.accentName === "violet" && !app.animations && app.showBitrate,
+                          "Apply appearance preferences");
                     check(gridSettingsButton.text === "Settings", "Apply language from grid");
                     check(parallelRequests === 2 && hardwareAcceleration, "Apply settings in main window");
                 });
@@ -493,6 +538,7 @@
             }
             if (stage === 24) {
                 check(!stepJob && pausedAt === beforeStep - 900, "Repeated frame steps");
+                check(tiles.itemAt(1).frameStamp === pausedAt, "Overlay follows the stepped frame");
                 check(backend.freeze(tiles.itemAt(2).token) === pausedAt, "Synchronize cold camera");
                 scene.grabToImage(r => {
                     check(r.saveToFile(dir + "/stepping.png"), "Stepping screenshot");
@@ -507,6 +553,7 @@
                 continuity.stop();
                 check(continuity.last > beforeStep && tiles.itemAt(1).mode.startsWith("Replay"),
                       "Replay advances beyond buffered frames");
+                check(tiles.itemAt(1).bitsPerSecond > 0, "Measure replay video bitrate");
                 check(Math.abs(review.x + review.width / 2 - review.parent.width / 2) < 2, "Centered controls");
                 clickReview(2);
                 beforeStep = pausedAt;
@@ -519,6 +566,13 @@
             if (stage === 27) {
                 check(!app.start && tiles.itemAt(1).hasFrame, "Back to live");
                 checkTimelineTail();
+                const current = tiles.itemAt(1);
+                current.updateStats();
+                check(current.bitsPerSecond > 0, "Measure live HLS video bitrate");
+                fullscreen(1);
+                check(wall.expansion === 1, "Instant fullscreen when animations disabled");
+                fullscreen(1);
+                check(wall.expansion === 0, "Instant restore when animations disabled");
                 clickReview(0);
                 beforeStep = pausedAt;
                 check(beforeStep > 0, "Previous pauses live");

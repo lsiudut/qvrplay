@@ -30,7 +30,7 @@ Choose **Settings → General** on the login screen or in the camera window. **A
 
 **Language** switches between English (the default) and Polski. Choose **Apply** to update the interface and calendar immediately. To switch back, choose **Ustawienia → Ogólne → English → Zastosuj**. Camera names and event descriptions come from the recorder.
 
-**Snapshot folder** sets where the player saves PNG files. Click the camera icon on any tile or press **S** for the active camera. The player captures the full frame currently in the video sink at its original stream resolution, including during replay or pause. Zoom and player controls are excluded. If no folder is set, the first click captures the frame before asking where to save it. The player remembers your choice. Clear it with **×** to ask again.
+**Snapshot folder** sets where the player saves PNG files. Click the camera icon on any tile or press **S** for the active camera. The player captures the full frame currently in the video sink at its original stream resolution, including during replay or pause. Zoom and player controls are excluded. A green checkmark on the source camera confirms the save. A red × indicates failure. If no folder is set, the first click captures the frame before asking where to save it. The player remembers your choice. Clear it with **×** to ask again.
 
 **Hardware acceleration** enables VA-API for live video, replay and recording previews when available. Changing it restarts visible streams at the current playhead. A paused replay picks up the change when you resume. `QVRPLAY_SOFTWARE=1` forces software decoding for the session.
 
@@ -41,6 +41,10 @@ Choose **Settings → General** on the login screen or in the camera window. **A
 ## Appearance
 
 Open **Settings → Appearance** on either window. Choose **Dark** or **Light** and a green, blue, violet, pink, red or lemon accent. Changes preview immediately. **Cancel** restores the previous appearance and **Apply** saves it. The defaults are dark and green.
+
+- **Animate fullscreen** expands a camera from its grid position and returns it to the same slot. Turn it off for instant switching.
+- **Show stream timestamp** shows the displayed frame’s local time and adds milliseconds while paused. Wider tiles include the date. Both timestamps and animations are enabled by default.
+- **Show video bitrate** is off by default. It measures compressed video over up to two seconds leading up to the displayed frame. The number excludes network overhead and can differ from network throughput during replay. A dash means there are too few samples.
 
 ## Camera health
 
@@ -74,7 +78,7 @@ Follow one `ThreadId` to see the request status, numeric QVR code and first deco
 - Double-click a tile or use F11 to enter single-camera full screen. Escape restores the grid. Scroll over video to zoom up to 8× and drag to pan. Zoom out to rearrange.
 - When you zoom in on a fullscreen camera, a miniature in the lower right shows the entire frame. Drag the highlighted rectangle to pan or click elsewhere in the miniature to jump there. Scroll back to 1× to hide the miniature. It uses the same video frames as the main view during live viewing and replay.
 - A live tile smaller than 850 × 600 physical pixels requests stream 1. Larger or magnified tiles request stream 0. If the substream fails, the client tries the main stream. A tile reports VA-API only after actual hardware decoding. Set `QVRPLAY_SOFTWARE=1` to skip hardware initialization.
-- Click the timeline to seek all visible cameras to a common wall-clock time. **J** jumps back ten seconds, including from live video. **L** jumps ahead ten seconds and returns to live at the current time. Live returns to today. Dates use the desktop's local timezone and actual midnight boundaries.
+- Click the timeline to seek all visible cameras to a common wall-clock time. When a recording ends or skips over a gap, its tile goes black to avoid showing an outdated frame. **J** jumps back ten seconds, including from live video. **L** jumps ahead ten seconds and returns to live at the current time. Live returns to today. Dates use the desktop's local timezone and actual midnight boundaries.
 - **Space** pauses live video or replay on the displayed frame. Use **‹** and **›** or press **,** and **.** to step backward and forward. Either arrow also pauses a playing feed. The active camera determines the frame time. Other visible cameras follow that time. Press **▶** or **Space** to resume. The paused image stays visible until a newer frame arrives. The player uses buffered frames when available while it opens the recording. Within three seconds of live, playback returns to live after the short replay. **Live** goes straight to the current feed.
 - Stepping uses up to six seconds of compressed video per feed, including about 1.7 seconds of prefetch after pausing. When needed, the player requests a short recording around the cursor and decodes from a keyframe. Each of the recent and recording buffers is capped at 8 MiB per feed. Beyond the local buffer you need an available recording and replay permission. Relative live clocks use an estimated wall time, so recorded footage may differ slightly when switching from live.
 - Open the calendar above the timeline to browse months. Dates highlighted in the accent color have confirmed footage for at least one camera in the grid. An orange outline means the grid also has events that day. Unconfirmed dates remain selectable. Choosing a day seeks the grid to the first known recording or local midnight.

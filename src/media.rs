@@ -105,6 +105,10 @@ extern "C" fn pace(clock: *mut c_void, pts: i64, hw: bool) -> i32 {
         };
     }
     let (base, t0) = *c.anchor.get_or_insert_with(|| (pts, Instant::now()));
+    // A single replay response may jump across missing footage. Clear
+    // the picture while waiting for the first frame after a real gap.
+    let previous = c.skip_through.unwrap_or(base);
+    let mut gap = !c.live && pts.saturating_sub(previous) > 1500;
     loop {
         if c.cancel.load(Ordering::Relaxed) {
             return 0;
@@ -121,6 +125,11 @@ extern "C" fn pace(clock: *mut c_void, pts: i64, hw: bool) -> i32 {
         }
         if delay <= 0 {
             break;
+        }
+        if gap && pts.saturating_sub(delay).saturating_sub(previous) >= 300 {
+            emit(json!({"type":"tile","token":c.id,"gap":true}));
+            c.shown = false;
+            gap = false;
         }
         thread::sleep(Duration::from_millis(delay.min(30) as u64));
     }

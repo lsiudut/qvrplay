@@ -46,6 +46,16 @@ extern "C" fn release_event(s: *mut c_char) {
     unsafe { drop(CString::from_raw(s)) }
 }
 
+// Only queried for visible overlays. Never block the UI behind a worker.
+#[unsafe(no_mangle)]
+extern "C" fn video_bitrate(token: i32, stamp: i64) -> i64 {
+    let history = STATE
+        .try_lock()
+        .ok()
+        .and_then(|state| state.histories.get(&i64::from(token)).cloned());
+    history.map_or(0, |h| h.bitrate(stamp))
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn request(s: *const c_char) {
     let Ok(m) = serde_json::from_slice::<Value>(unsafe { CStr::from_ptr(s) }.to_bytes()) else {
@@ -173,7 +183,12 @@ extern "C" fn request(s: *const c_char) {
                     && !cancel.load(Ordering::Relaxed)
                 {
                     trace!("watch failed job={token}");
-                    emit(json!({"type":"tile","token":token,"error":e.to_string()}))
+                    let error = if e.downcast_ref::<u32>() == Some(&0x93010204) {
+                        "No recording".to_owned()
+                    } else {
+                        e.to_string()
+                    };
+                    emit(json!({"type":"tile","token":token,"error":error}))
                 }
                 STATE.lock().unwrap().jobs.remove(&token);
             });
