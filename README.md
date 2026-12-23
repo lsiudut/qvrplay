@@ -2,7 +2,7 @@
 
 An independent viewer for **QNAP QVR Pro**. Watch live video, find a motion event and follow it across cameras without losing your place.
 
-[Linux](#linux) · [Android preview](#android-preview) · [Windows preview](#windows-preview) · [User guide](docs/guide.md)
+[Downloads](https://github.com/lsiudut/qvrplay/releases) · [Linux](#linux) · [Arch Linux](#arch-linux) · [Android preview](#android-preview) · [Windows preview](#windows-preview) · [User guide](docs/guide.md)
 
 ## Desktop
 
@@ -19,7 +19,7 @@ Drag cameras into the grid, double-click for fullscreen and scroll to zoom. Seek
 
 ## Android preview
 
-Watch one camera at a time on an **ARM64 phone running Android 10 or later**. Tap a motion event to replay it, pinch to zoom, or use the calendar to jump to a precise time.
+Install the signed ARM64 APK from [Releases](https://github.com/lsiudut/qvrplay/releases) on **Android 10 or later**. Watch one camera at a time. Tap a motion event to replay it, pinch to zoom, or use the calendar to jump to a precise time.
 
 **Pull down on the video** in portrait mode to pause and see other cameras at that instant. Pick another angle to continue from the same time. You can also tap the camera name, or swipe with two fingers to switch directly.
 
@@ -35,16 +35,37 @@ Save a snapshot or the last 30 seconds to the gallery. The app remembers recent 
 
 ## Linux
 
-Build with Git, Python 3, Rust and Cargo, a C++17 compiler, pkg-config, Qt 6.8+ Quick and Multimedia, and FFmpeg development libraries (libavcodec, libavformat, libavutil and libswscale).
+Download the x86-64 AppImage from [Releases](https://github.com/lsiudut/qvrplay/releases). To try it offline, run these commands in the download folder.
+
+```sh
+chmod +x QVRPlay-*-x86_64.AppImage
+./QVRPlay-*-x86_64.AppImage --demo
+```
+
+Omit `--demo` to connect over HTTPS. The desktop app remembers the recorder and username but never saves passwords. Clear **Allow untrusted certificates** to verify the recorder’s identity. Only allow untrusted certificates on a trusted network.
+
+Linux automatically selects [VA-API or VDPAU](docs/guide.md#video-performance) when available. Compatible VA-API systems support zero-copy display via DMA-BUF. The AppImage includes ONNX Runtime for CPU detection.
+
+### Arch Linux
+
+The [PKGBUILD](packaging/PKGBUILD) builds the current Git commit. With `base-devel`, `git` and `python` installed, run as a regular user from the repository root.
+
+```sh
+cd packaging
+makepkg -si
+qvrplay --demo
+```
+
+For local YOLO detection, install `onnxruntime-cpu` as well.
+
+### Build from source
+
+Use Git, Python 3, Rust and Cargo, a C++17 compiler, pkg-config, Qt 6.8+ Quick, Widgets and Multimedia, and FFmpeg development libraries (libavcodec, libavformat, libavutil and libswscale).
 
 ```sh
 cargo build --release --locked
 ./target/release/qvrplay --demo
 ```
-
-Omit `--demo` to connect over HTTPS. The desktop app remembers the recorder and username but never saves passwords. Clear **Allow untrusted certificates** to verify the recorder’s identity. Only allow untrusted certificates on a trusted network.
-
-Linux automatically selects [VA-API or VDPAU](docs/guide.md#video-performance) when available. Compatible VA-API systems support zero-copy display via DMA-BUF.
 
 ## Windows preview
 
