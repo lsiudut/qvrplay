@@ -1,10 +1,17 @@
 # QVR Play
 
-An independent desktop viewer for **QNAP QVR Pro**. Watch live cameras, replay the same moment from several angles, and export a clip from any camera.
+An independent desktop viewer for **QNAP QVR Pro** on Linux, with an **experimental [Windows x64 build](docs/windows.md)**. Watch live cameras, replay the same moment from several angles, and export clips.
 
 ![Four live cameras above a shared recording timeline](docs/live.png)
 
-Drag cameras into the grid, double-click for full screen, or scroll to zoom. QVR Play switches streams as you resize the grid and supports VA-API decoding and zero-copy display via DMA-BUF.
+Drag cameras into the grid, double-click for full screen, or scroll to zoom. QVR Play switches streams as you resize the grid. On Linux, it supports VA-API decoding and zero-copy display via DMA-BUF.
+
+## What’s new
+
+- Spot **inactive cameras** and feeds that reconnect four or more times in an hour. Tiles turn black during recording gaps.
+- Press **Space** to pause, click **‹** or **›** to step one frame, and press **S** to save the displayed frame as a PNG. A green ✓ confirms the save. A red × means it failed.
+- Choose **animated fullscreen transitions** and optionally keep the other feeds connected.
+- Pick a **light or dark theme** and one of six accent colors. Show timestamps and video bitrate across the grid. The interface is available in English and Polish.
 
 ## Review an event
 
@@ -14,9 +21,9 @@ Click the timeline to seek all visible cameras together, or pick an alert to jum
 
 *The screenshots use AI-generated camera scenes. The offline demo uses moving test patterns.*
 
-## Try it on Windows
+## Windows x64 (experimental)
 
-See the [experimental Windows x64 build](docs/windows.md) for portable setup, D3D11VA decoding, and Linux cross-build instructions.
+The portable build for Windows 10 and 11 is unsigned and supports D3D11VA hardware decoding. Extract the entire ZIP and run `Demo.cmd` to try it offline. See the [Windows guide](docs/windows.md) for setup and cross-building from Linux.
 
 ## Try it on Linux
 
