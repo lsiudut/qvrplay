@@ -58,7 +58,12 @@ ApplicationWindow {
     })
     property var lastAlarm: ({
     })
-    readonly property var alertRows: entries.filter((e) => {
+    // When log access is denied, use the recorder's alarm intervals directly.
+    readonly property var recordedAlarms: historyError && currentCoverage?.ranges ?
+        currentCoverage.ranges.filter(r => r.event).map(r => Object.assign({}, r, {
+            detail: "Alarm recording", key: "alarm:" + r.id + ":" + r.start
+        })) : []
+    readonly property var alertRows: entries.concat(recordedAlarms).filter((e) => {
         return e.event && e.start >= day && e.start < nextDay && cameras.some((cam, i) => {
             return cam.id === e.id && (!onlyGrid || order.includes(i));
         });
@@ -69,6 +74,10 @@ ApplicationWindow {
     readonly property string gridKey: gridIds.join(",")
     property var checkedDays: []
     readonly property var found: checkedDays.filter(e => !!e.id)
+    readonly property var currentCoverage: checkedDays.find(e => e.day === day)
+    readonly property var timelineRows: entries.concat(currentCoverage?.ranges || [])
+    property bool timelineOnly: false
+    property bool timelineUnavailable: false
     property int scanDone: 0
     property int scanTotal: 0
     property bool scanIncomplete: false
@@ -254,11 +263,19 @@ ApplicationWindow {
         return true;
     }
 
+    function recordingGap(id, stamp) {
+        let coverage = currentCoverage;
+        if (!coverage?.ranges || stamp < day || stamp >= coverage.until)
+            return false;
+        return !coverage.ranges.some(r => r.id === id && r.start <= stamp && stamp < r.end)
+            && !indexEntries.some(r => r.id === id && !r.event && r.start <= stamp && stamp < r.end);
+    }
+
     function loadVisiblePreview() {
-        if (previewToken || Date.now() < nextPreviewAt || scanning || (track.containsMouse && !track.settled))
+        if (previewToken || Date.now() < nextPreviewAt || (scanning && !timelineOnly) || (track.containsMouse && !track.settled))
             return ;
         // The settled pointer gets priority over the next alert card.
-        if (track.settled && track.camera && track.stamp > 0 && track.stamp <= now && requestPreview(track.camera.id, track.stamp, true))
+        if (track.settled && track.camera && track.stamp > 0 && track.stamp <= now && !peek.gap && requestPreview(track.camera.id, track.stamp, true))
             return ;
 
         if (!alertList.visible || alertList.moving)
@@ -520,6 +537,30 @@ ApplicationWindow {
         scanToken = 0;
     }
 
+    // Grid changes fetch metadata only. Older firmware needs explicit
+    // calendar browsing before we spend a playback session checking dates.
+    function loadTimeline() {
+        if (!connected || !gridIds.length || dates.visible || scanning || host.text === "demo.invalid" || timelineUnavailable)
+            return;
+        let end = Date.now();
+        if (currentCoverage?.ranges && (day !== midnight(end, 0) || end - currentCoverage.checked < 55000))
+            return;
+        beginScan([{begin: day, end: Math.min(nextDay, end)}], true);
+    }
+
+    Timer {
+        id: timelineDelay
+        interval: 450
+        onTriggered: loadTimeline()
+    }
+
+    Timer {
+        running: connected && gridIds.length > 0 && !timelineUnavailable && day === midnight(now, 0)
+        repeat: true
+        interval: 60000
+        onTriggered: loadTimeline()
+    }
+
     function scan(refresh = false) {
         stopScan();
         if (!dates.visible || !gridIds.length)
@@ -536,12 +577,17 @@ ApplicationWindow {
         }
         if (!days.length)
             return;
+        beginScan(days, false);
+    }
+
+    function beginScan(days, onlyTimeline) {
+        timelineOnly = onlyTimeline;
         scanDone = 0;
         scanTotal = days.length;
         scanIncomplete = false;
         scanning = true;
         scanToken = ++serial;
-        send({op: "scan", token: scanToken, days: days, ids: gridIds, logs: !historyError});
+        send({op: "scan", token: scanToken, days: days, ids: gridIds, logs: !historyError, timelineOnly: onlyTimeline});
     }
 
     Timer {
@@ -572,12 +618,19 @@ ApplicationWindow {
         checkedDays = [];
         if (dates.visible)
             dates.browse(dates.month);
+        else if (connected && gridIds.length)
+            timelineDelay.restart();
     }
     onDrawerChanged: {
         if (drawer !== "Alerts" && !hoverRequest)
             cancelPreview();
     }
     onDayChanged: {
+        if (connected && gridIds.length) {
+            if (timelineOnly)
+                stopScan();
+            timelineDelay.restart();
+        }
         markIn = 0;
         markOut = 0;
         bar.resetView();
@@ -642,6 +695,7 @@ ApplicationWindow {
                 busy = false;
                 cameras = e.cams;
                 sessionToken = ++serial;
+                timelineUnavailable = false;
                 backend.showGrid(app, loginWindow);
                 connected = true;
                 resetAlerts();
@@ -700,6 +754,13 @@ ApplicationWindow {
                 break;
             case "found":
                 if (e.token === scanToken) {
+                    if (e.eventDays) {
+                        let days = new Set(e.eventDays);
+                        checkedDays = checkedDays.map(v => days.has(v.day) ? Object.assign({}, v, {event: true}) : v);
+                        break;
+                    }
+                    if (e.ranges)
+                        timelineUnavailable = false;
                     e.checked = Date.now();
                     checkedDays = checkedDays.filter(v => v.day !== e.day).slice(-365).concat([e]);
                     scanDone++;
@@ -709,7 +770,10 @@ ApplicationWindow {
             case "scanned":
                 if (e.token === scanToken) {
                     scanning = false;
-                    scanIncomplete = e.incomplete;
+                    if (timelineOnly)
+                        timelineUnavailable = e.incomplete;
+                    else
+                        scanIncomplete = e.incomplete;
                 }
 
                 break;
@@ -1675,11 +1739,11 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     color: alarm
                     wrapMode: Text.Wrap
-                    text: historyError + " Select a camera to search its alarm recordings."
+                    text: historyError + (currentCoverage?.ranges ? " Showing alarm recordings for cameras in the grid." : " Select a camera to search its alarm recordings.")
                 }
 
                 Action {
-                    visible: !!historyError
+                    visible: !!historyError && !currentCoverage?.ranges
                     Layout.fillWidth: true
                     enabled: active >= 0 && !historyToken
                     text: "Find next alarm recording"
@@ -2044,18 +2108,15 @@ ApplicationWindow {
                             c.fillText(time(t).slice(0, step < 60000 ? 8 : 5), x + 3, 17);
                         }
                     }
-                    for (let f of found) {
-                        let row = order.findIndex((i) => {
-                            return cameras[i].id === f.id;
-                        });
-                        if (row < 0 || f.day !== day || f.stamp < day || f.stamp >= nextDay)
-                            continue;
-
-                        c.fillStyle = accent;
-                        c.fillRect(xAt(f.stamp), 32 + row * 36 / order.length, 3, 36 / order.length);
+                    if (currentCoverage?.id && !currentCoverage.ranges) {
+                        let row = order.findIndex(i => cameras[i].id === currentCoverage.id);
+                        if (row >= 0) {
+                            c.fillStyle = accent;
+                            c.fillRect(xAt(currentCoverage.stamp), 32 + row * 36 / order.length, 3, 36 / order.length);
+                        }
                     }
                     for (let event of [false, true]) {
-                        for (let e of entries) {
+                        for (let e of timelineRows) {
                             let slot = order.findIndex((i) => {
                                 return cameras[i].id === e.id;
                             });
@@ -2187,7 +2248,7 @@ ApplicationWindow {
                 Caption {
                     text: "●  Recording"
                     color: accent
-                    visible: found.length > 0 || entries.some((e) => {
+                    visible: !!currentCoverage?.id || timelineRows.some((e) => {
                         return !e.event;
                     })
                 }
@@ -2195,14 +2256,14 @@ ApplicationWindow {
                 Caption {
                     text: "●  Event"
                     color: alarm
-                    visible: entries.some((e) => {
+                    visible: timelineRows.some((e) => {
                         return e.event;
                     })
                 }
 
                 Caption {
                     text: "No interval index"
-                    visible: !entries.length && !found.length
+                    visible: !timelineRows.length && !currentCoverage?.id
                 }
 
                 Item {
@@ -2228,6 +2289,7 @@ ApplicationWindow {
         Rectangle {
             id: peek
 
+            readonly property bool gap: track.settled && !!track.camera && recordingGap(track.camera.id, track.stamp)
             readonly property var photo: track.camera && track.stamp ? thumbnails[track.camera.id + "@" + track.stamp] : undefined
 
             visible: footer.visible && track.settled && track.stamp > 0
@@ -2253,7 +2315,7 @@ ApplicationWindow {
             Caption {
                 anchors.horizontalCenter: parent.horizontalCenter
                 y: 56
-                text: peek.photo === undefined ? "Loading preview…" : peek.photo ? "" : "No preview"
+                text: peek.photo ? "" : peek.gap ? "No recording" : peek.photo === undefined ? "Loading preview…" : "No preview"
             }
 
             RowLayout {

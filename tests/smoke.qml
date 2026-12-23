@@ -284,6 +284,14 @@
             }
             if (stage === 20) {
                 check(tiles.itemAt(1).mode.startsWith("Replay") && app.start > 0, "Replay after settings change");
+                let id = cameras[1].id;
+                checkedDays = [{day: day, id: id, stamp: day, until: nextDay, ranges: [
+                    {id: id, start: day, end: day + 5000, event: true}
+                ]}];
+                check(!recordingGap(id, day + 1000) && recordingGap(id, day + 7000) &&
+                      !recordingGap(id, nextDay), "Only skip known gaps");
+                historyError = "Logs unavailable";
+                check(alertRows.some(r => r.id === id && r.detail === "Alarm recording"), "Alarm interval fallback");
                 Qt.quit();
             }
             stage++;

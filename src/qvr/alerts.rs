@@ -64,26 +64,47 @@ impl Qvr {
         page(&data, ids, offset, begin, end)
     }
 
-    // The camera filter is applied by the NAS and checked again by page().
-    // A single matching event is enough to outline the day.
-    pub(super) fn day_has_events(
+    // Dates are newest first. A descending page can cover many days.
+    // Once we find one event, skip the rest of that day and any more
+    // recent dates with no matches, even if a camera generates many alerts.
+    pub(super) fn event_days(
         &self,
         ids: &[String],
-        begin: i64,
-        end: i64,
+        mut days: &[(i64, i64)],
         cancel: &AtomicBool,
-    ) -> Result<bool> {
+    ) -> Result<Vec<i64>> {
+        let mut found = vec![];
         let mut offset = 0;
-        loop {
+        while let (Some(&(_, end)), Some(&(begin, _))) = (days.first(), days.last()) {
             let page = self.log_page(ids, begin, end - 1, offset, Some(cancel))?;
-            if !page["entries"].as_array().unwrap().is_empty() {
-                return Ok(true);
+            let mut consumed = 0;
+            for row in page["entries"].as_array().context("Missing log entries")? {
+                let Some(t) = row["start"].as_i64() else {
+                    continue;
+                };
+                for (i, &(a, b)) in days.iter().enumerate() {
+                    if t < b {
+                        consumed = consumed.max(i + 1);
+                        if t >= a {
+                            if !found.contains(&a) {
+                                found.push(a);
+                            }
+                            break;
+                        }
+                    }
+                }
             }
             if page["more"] != true {
-                return Ok(false);
+                break;
             }
-            offset = page["next"].as_i64().unwrap();
+            if consumed > 0 {
+                days = &days[consumed..];
+                offset = 0;
+            } else {
+                offset = page["next"].as_i64().context("Missing log offset")?;
+            }
         }
+        Ok(found)
     }
 
     // Viewer-only users may have playback rights without access to the log.

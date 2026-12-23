@@ -15,6 +15,7 @@ use std::{
 mod alerts;
 mod calendar;
 mod pool;
+mod timeline;
 use pool::{Pool, Priority, Requests};
 use std::sync::atomic::AtomicBool;
 
@@ -25,6 +26,7 @@ pub struct Qvr {
     http: Client,
     origin: Url,
     sid: String,
+    insecure: bool,
 }
 pub(crate) fn address(host: &str) -> Result<Url> {
     ensure!(
@@ -203,6 +205,7 @@ impl Qvr {
             http,
             origin,
             sid,
+            insecure,
             channels: vec![],
             snapshot_denied: Default::default(),
         };
@@ -840,6 +843,7 @@ mod tests {
             http: Client::new(),
             origin: address("nas.test:8443").unwrap(),
             sid: "demo".into(),
+            insecure: false,
             channels: vec![],
             snapshot_denied: Default::default(),
         };

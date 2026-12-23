@@ -19,6 +19,39 @@ impl Qvr {
             "Invalid camera list"
         );
         let days = request["days"].as_array().context("Missing dates")?;
+        // The month is sent newest day first, excluding cached days.
+        let Some(first) = days.last() else {
+            return Ok(());
+        };
+        let start = first["begin"].as_i64().context("Missing start")?;
+        let end = days[0]["end"].as_i64().context("Missing end")?;
+        if let Ok(rows) = self.timeline(&ids, start, end, cancel) {
+            let mut missing = vec![];
+            for day in days {
+                let info = timeline::summarize(&rows, day)?;
+                if info["id"].is_string() && info["event"] != true {
+                    missing.push((
+                        day["begin"].as_i64().context("Missing start")?,
+                        day["end"].as_i64().context("Missing end")?,
+                    ));
+                }
+                publish(info);
+            }
+            // Some surveillance events don't produce alarm recordings.
+            // Show the intervals immediately, then supplement them from logs.
+            if request["logs"] == true && request["timelineOnly"] != true && !missing.is_empty() {
+                let dates = self.event_days(&ids, &missing, cancel)?;
+                if !dates.is_empty() {
+                    publish(json!({"eventDays":dates}));
+                }
+            }
+            return Ok(());
+        }
+        // Never start playback sessions for an automatic timeline refresh.
+        if request["timelineOnly"] == true {
+            bail!("Timeline unavailable")
+        }
+        trace!("Calendar using sequential playback checks");
         let mut logs = request["logs"] == true;
         let mut incomplete = false;
         let mut probed = false;
@@ -65,8 +98,8 @@ impl Qvr {
             );
             let mut event = day["event"] == true;
             if logs && !event && !hit.is_null() {
-                match self.day_has_events(&ids, begin, end, cancel) {
-                    Ok(found) => event = found,
+                match self.event_days(&ids, &[(begin, end)], cancel) {
+                    Ok(found) => event = !found.is_empty(),
                     Err(_) => {
                         // Don't retry denied log access for every remaining day.
                         logs = false;
