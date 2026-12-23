@@ -431,6 +431,9 @@ fn decoding_previews_survives_unsupported_hardware_profiles() {
     // support only one of them, or the host may have no GPU at all.
     for (hevc, video) in [
         (false, include_bytes!("../assets/demo.h264").as_slice()),
+        // Eight full-range gray frames. FFmpeg 8.1.2 used to abort when
+        // VDPAU rejected the legacy yuvj420p surface format.
+        (false, include_bytes!("../tests/full-range.h264").as_slice()),
         (true, include_bytes!("../tests/sample.hevc").as_slice()),
     ] {
         let mut segment = Cursor::new(Vec::new());

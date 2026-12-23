@@ -20,6 +20,27 @@ extern "C" void remember_segment_packet(void *, const uint8_t *, int, int64_t,
                                         bool);
 void publishPreview(int, QImage);
 
+// Full-range YUV uses the same planes as its limited-range counterpart.
+static AVPixelFormat planeLayout(AVPixelFormat format) {
+  switch (format) {
+  case AV_PIX_FMT_YUVJ420P:
+    return AV_PIX_FMT_YUV420P;
+  case AV_PIX_FMT_YUVJ422P:
+    return AV_PIX_FMT_YUV422P;
+  case AV_PIX_FMT_YUVJ444P:
+    return AV_PIX_FMT_YUV444P;
+  default:
+    return format;
+  }
+}
+
+// sws_scale receives only planes, so NV12 readbacks lose the frame's range
+// unless it is passed explicitly to the YUV-to-RGB converter.
+static void setFullRange(SwsContext *sws) {
+  const int *coeff = sws_getCoefficients(SWS_CS_DEFAULT);
+  sws_setColorspaceDetails(sws, coeff, 1, coeff, 1, 0, 1 << 16, 1 << 16);
+}
+
 // Read the sampled planes directly into a small RGB image. Mapping a DMA-BUF
 // reads back just this frame and does not change delivery of subsequent frames.
 extern "C" bool sample_rgb(void *opaque, uint8_t *rgb, int width, int height,
@@ -28,10 +49,7 @@ extern "C" bool sample_rgb(void *opaque, uint8_t *rgb, int width, int height,
   AVPixelFormat format;
   switch (frame.pixelFormat()) {
   case QVideoFrameFormat::Format_YUV420P:
-    format =
-        frame.surfaceFormat().colorRange() == QVideoFrameFormat::ColorRange_Full
-            ? AV_PIX_FMT_YUVJ420P
-            : AV_PIX_FMT_YUV420P;
+    format = AV_PIX_FMT_YUV420P;
     break;
   case QVideoFrameFormat::Format_NV12:
     format = AV_PIX_FMT_NV12;
@@ -53,6 +71,9 @@ extern "C" bool sample_rgb(void *opaque, uint8_t *rgb, int width, int height,
   auto sws =
       sws_getContext(frame.width(), frame.height(), format, width, height,
                      AV_PIX_FMT_RGB24, SWS_BILINEAR, nullptr, nullptr, nullptr);
+  if (sws &&
+      frame.surfaceFormat().colorRange() == QVideoFrameFormat::ColorRange_Full)
+    setFullRange(sws);
   uint8_t *out[4] = {rgb};
   int lines[4] = {stride};
   bool ok = sws && sws_scale(sws, planes, strides, 0, frame.height(), out,
@@ -115,11 +136,14 @@ static QImage scalePreview(const AVFrame *f) {
   QImage out(size, QImage::Format_RGBA8888);
   if (out.isNull())
     return {};
-  auto sws = sws_getContext(f->width, f->height, AVPixelFormat(f->format),
-                            out.width(), out.height(), AV_PIX_FMT_RGBA,
-                            SWS_BILINEAR, nullptr, nullptr, nullptr);
+  const auto layout = planeLayout(AVPixelFormat(f->format));
+  auto sws =
+      sws_getContext(f->width, f->height, layout, out.width(), out.height(),
+                     AV_PIX_FMT_RGBA, SWS_BILINEAR, nullptr, nullptr, nullptr);
   if (!sws)
     return {};
+  if (layout != f->format || f->color_range == AVCOL_RANGE_JPEG)
+    setFullRange(sws);
   uint8_t *planes[4] = {out.bits()};
   int strides[4] = {int(out.bytesPerLine())};
   int rows =
@@ -175,7 +199,7 @@ struct Decoder {
   // after avcodec_open2. FFmpeg owns the frames until it renegotiates.
   static bool initVdpau(AVCodecContext *ctx) {
     auto &d = *static_cast<Decoder *>(ctx->opaque);
-    if (!d.allowVdpau || qEnvironmentVariableIsEmpty("DISPLAY"))
+    if (!d.allowVdpau)
       return false;
     // One X11 connection for the wall. Each stream still has its own
     // decoder and surface pool, including when it falls back independently.
@@ -188,6 +212,10 @@ struct Decoder {
     av_buffer_unref(&ref);
     if (result < 0)
       return false;
+    // VDPAU accepts the planar layouts but not FFmpeg's legacy full-range
+    // aliases. Change only the surface layout, leaving the stream range intact.
+    auto pool = reinterpret_cast<AVHWFramesContext *>(frames->data);
+    pool->sw_format = planeLayout(pool->sw_format);
     if (av_hwframe_ctx_init(frames) < 0) {
       av_buffer_unref(&frames);
       return false;
@@ -245,7 +273,12 @@ struct Decoder {
       if (requested != "vdpau")
         ctx->hw_device_ctx = device<AV_HWDEVICE_TYPE_VAAPI>(shared);
 #ifdef Q_OS_LINUX
-      allowVdpau = requested != "vaapi";
+      allowVdpau =
+          requested != "vaapi" && !qEnvironmentVariableIsEmpty("DISPLAY");
+      // FFmpeg 8.1 can abort in pthread_frame.c when a VDPAU pool is
+      // rejected during get_format. Keep fallback within one frame context.
+      if (allowVdpau)
+        ctx->thread_type = FF_THREAD_SLICE;
 #endif
 #endif
     }
@@ -317,6 +350,8 @@ struct Decoder {
       av_frame_unref(cpu);
       if (av_hwframe_transfer_data(cpu, frame, 0) < 0)
         return false;
+      // av_hwframe_transfer_data copies pixels without color metadata.
+      cpu->color_range = frame->color_range;
       f = cpu;
     }
     if (!clock && !stepping) {
