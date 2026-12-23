@@ -48,6 +48,7 @@
         }
 
         function clickControl(panel, name) {
+            name = app.t(name);
             function find(item) {
                 for (let child of item.children) {
                     if (child.checked !== undefined && (child.text === name || child.Accessible.name === name))
@@ -109,9 +110,17 @@
                                 clickControl(loginSettings, "Hardware acceleration");
                             for (let n = 0; n < 3; n++)
                                 clickControl(loginSettings, "Decrease parallel requests");
+                            clickControl(loginSettings, "Polski");
+                            check(app.language === "en", "Language waits for Apply");
                             clickControl(loginSettings, "Apply");
+                            check(loginSettingsButton.text === "Ustawienia" && password.placeholderText === "Hasło" &&
+                                  app.message("Replay open returned HTTP 503").includes("błąd HTTP 503") &&
+                                  app.date(new Date(2026, 0, 3).getTime()).includes("sty"), "Polish login, errors and dates");
                             check(!loginSettings.visible && parallelRequests === 1 && (softwareOnly || !hardwareAcceleration), "Apply login settings");
-                            login();
+                            loginScene.grabToImage(image => {
+                                check(image.saveToFile(dir + "/login-pl.png"), "Polish login screenshot");
+                                login();
+                            });
                         });
                     });
                 });
@@ -184,7 +193,7 @@
             if (stage === 3) {
                 check(sawProgress, "Export progress");
                 check(downloads[0].status === "Cancelled" && downloads[1].status === "Cancelled" && downloads[2].status === "Saved", "Queue");
-                check(transfers.itemAtIndex(0).displayedStatus.startsWith("Cancelled") && transfers.itemAtIndex(2).displayedStatus.startsWith("Saved"), "Visible download state");
+                check(transfers.itemAtIndex(0).displayedStatus.startsWith("Anulowano") && transfers.itemAtIndex(2).displayedStatus.startsWith("Zapisano"), "Visible download state");
                 scene.grabToImage((r) => {
                     check(r.saveToFile(dir + "/downloads.png"), "Downloads screenshot");
                     seek(0);
@@ -222,7 +231,7 @@
                 fullscreen(0);
             }
             if (stage === 10) {
-                let exitButton = tiles.itemAt(0).children.find(item => item.text === "Exit");
+                let exitButton = tiles.itemAt(0).children.find(item => item.text === app.t("Exit"));
                 pointerEvents.mouseClick(exitButton, exitButton.width / 2, exitButton.height / 2, Qt.LeftButton, Qt.NoModifier, 1);
             }
             if (stage === 11) {
@@ -269,8 +278,13 @@
             }
             if (stage === 18) {
                 check(gridSettings.opened && gridSettings.limit === 1, "Main window settings");
+                gridSettings.contentChildren[0].grabToImage(image => {
+                    check(image.saveToFile(dir + "/settings-pl.png"), "Polish settings screenshot");
+                });
                 clickControl(gridSettings, "Increase parallel requests");
+                clickControl(gridSettings, "English");
                 clickControl(gridSettings, "Cancel");
+                check(app.language === "pl", "Cancel language");
                 check(!gridSettings.visible && parallelRequests === 1, "Cancel settings");
                 gridSettingsButton.clicked();
             }
@@ -279,7 +293,9 @@
                 clickControl(gridSettings, "Increase parallel requests");
                 if (!softwareOnly)
                     clickControl(gridSettings, "Hardware acceleration");
+                clickControl(gridSettings, "English");
                 clickControl(gridSettings, "Apply");
+                check(gridSettingsButton.text === "Settings", "Apply language from grid");
                 check(parallelRequests === 2 && hardwareAcceleration, "Apply settings in main window");
             }
             if (stage === 20) {

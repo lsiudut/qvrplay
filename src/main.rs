@@ -234,8 +234,10 @@ fn main() {
     }
     diagnostics::init();
     let general = settings::General::startup();
+    let polish: Value =
+        serde_json::from_str(include_str!("../ui/pl.json")).expect("Polish catalog");
     emit(
-        json!({"type":"settings","general":general,"softwareOnly":std::env::var_os("QVRPLAY_SOFTWARE").is_some()}),
+        json!({"type":"settings","general":general,"translations":{"pl":polish},"softwareOnly":std::env::var_os("QVRPLAY_SOFTWARE").is_some()}),
     );
     if let Some(dir) = recent::directory()
         && let Ok(rows) = recent::load(&dir)

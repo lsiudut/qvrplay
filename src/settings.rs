@@ -13,9 +13,19 @@ pub fn hardware_enabled() -> bool {
     HARDWARE.load(Ordering::Relaxed) && env::var_os("QVRPLAY_SOFTWARE").is_none()
 }
 
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Language {
+    Pl,
+    #[default]
+    #[serde(other)]
+    En,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct General {
+    pub language: Language,
     pub hardware: bool,
     pub parallel: usize,
 }
@@ -23,6 +33,7 @@ pub struct General {
 impl Default for General {
     fn default() -> Self {
         Self {
+            language: Language::En,
             hardware: true,
             parallel: 4,
         }
@@ -110,10 +121,13 @@ mod tests {
         assert!(General::load(dir).hardware);
         fs::write(dir.join("settings.json"), b"{").unwrap();
         assert_eq!(General::load(dir).parallel, 4);
+        fs::write(dir.join("settings.json"), br#"{"parallel":2}"#).unwrap();
+        assert_eq!(General::load(dir).language, Language::En);
         write_json(
             dir,
             "settings.json",
             &General {
+                language: Language::Pl,
                 hardware: false,
                 parallel: 3,
             },
@@ -122,5 +136,6 @@ mod tests {
         let loaded = General::load(dir);
         assert!(!loaded.hardware);
         assert_eq!(loaded.parallel, 3);
+        assert_eq!(loaded.language, Language::Pl);
     }
 }

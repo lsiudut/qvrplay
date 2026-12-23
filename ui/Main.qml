@@ -22,6 +22,32 @@ ApplicationWindow {
     property int parallelRequests: 4
     property bool hardwareAcceleration: true
     property bool softwareOnly: false
+    property string language: "en"
+    property var translations: ({})
+    readonly property var calendarLocale: Qt.locale(language === "pl" ? "pl_PL" : "en_GB")
+
+    // Keep service responses and control state independent of the UI language.
+    function t(source) {
+        const catalog = translations[language];
+        return catalog && Object.prototype.hasOwnProperty.call(catalog, source) ? catalog[source] : source;
+    }
+
+    function message(source) {
+        if (!source || language === "en")
+            return source || "";
+        return source.split(" · ").map(part => {
+            const prefix = part.startsWith("HLS: ") ? "HLS: " : "";
+            const value = part.slice(prefix.length);
+            const http = value.match(/^(.+) returned HTTP (\d+)$/);
+            if (http)
+                return prefix + t("%1 returned HTTP %2").arg(t(http[1])).arg(http[2]);
+            const denied = value.match(/^(.+) denied by QVR \(403\)\. Check account permissions\.$/);
+            if (denied)
+                return prefix + t("%1 denied by QVR (403). Check account permissions.").arg(t(denied[1]));
+            const code = value.match(/ (\(0x[0-9A-F]+\))$/);
+            return prefix + (code ? t(value.slice(0, code.index)) + code[0] : t(value));
+        }).join(" · ");
+    }
     property var order: []
     property int active: -1
     property int solo: -1
@@ -138,7 +164,7 @@ ApplicationWindow {
         historyToken = 0;
         if (e.error) {
             if (e.type === "alarm")
-                toast(e.error);
+                toast(app.message(e.error));
             else
                 historyError = e.error;
             return ;
@@ -379,7 +405,7 @@ ApplicationWindow {
             "done": true,
             "percent": e.status === "Saved" ? 100 : d.percent
         });
-        toast(e.status === "Saved" ? "MP4 saved" : d.name + " · " + e.status);
+        toast(e.status === "Saved" ? "MP4 saved" : d.name + " · " + app.t(e.status));
         runNext();
         if (closingAfterCancel && !exporting)
             Qt.quit();
@@ -400,7 +426,7 @@ ApplicationWindow {
     }
 
     function date(t) {
-        return Qt.formatDateTime(new Date(t), "ddd, d MMM yyyy");
+        return calendarLocale.toString(new Date(t), "ddd, d MMM yyyy");
     }
 
     function toast(s) {
@@ -656,8 +682,11 @@ ApplicationWindow {
 
         anchors.centerIn: parent
         modal: true
-        title: "Cancel unfinished downloads and quit?"
-        standardButtons: Dialog.Yes | Dialog.No
+        title: app.t("Cancel unfinished downloads and quit?")
+        footer: DialogButtonBox {
+            Action { text: app.t("Yes"); DialogButtonBox.buttonRole: DialogButtonBox.YesRole }
+            Action { text: app.t("No"); DialogButtonBox.buttonRole: DialogButtonBox.NoRole }
+        }
         onAccepted: {
             closingAfterCancel = true;
             for (let d of pending.slice().reverse()) cancelDownload(d)
@@ -672,6 +701,8 @@ ApplicationWindow {
             let e = JSON.parse(data);
             switch (e.type) {
             case "settings":
+                translations = e.translations;
+                language = e.general.language;
                 hardwareAcceleration = e.general.hardware;
                 parallelRequests = e.general.parallel;
                 softwareOnly = e.softwareOnly;
@@ -892,7 +923,7 @@ ApplicationWindow {
                     Item { Layout.fillWidth: true }
                     Action {
                         id: loginSettingsButton
-                        text: "Settings"
+                        text: app.t("Settings")
                         enabled: !busy
                         onClicked: loginSettings.open()
                     }
@@ -900,7 +931,7 @@ ApplicationWindow {
 
                 Item { Layout.preferredHeight: 5 }
                 Txt {
-                    text: "Connect to a recorder"
+                    text: app.t("Connect to a recorder")
                     font.pixelSize: 23
                     font.weight: Font.DemiBold
                 }
@@ -913,7 +944,7 @@ ApplicationWindow {
                     id: host
 
                     enabled: !busy
-                    placeholderText: "IP or hostname[:port]"
+                    placeholderText: app.t("IP or hostname[:port]")
                     focus: true
                     rightPadding: recentButton.visible ? recentButton.width + 10 : 11
                     onTextEdited: password.clear()
@@ -927,8 +958,8 @@ ApplicationWindow {
                         anchors.rightMargin: 5
                         anchors.verticalCenter: parent.verticalCenter
                         implicitHeight: 30
-                        text: "Recent  ▾"
-                        Accessible.name: "Recent recorders"
+                        text: app.t("Recent  ▾")
+                        Accessible.name: app.t("Recent recorders")
                         onClicked: recentMenu.open()
                     }
 
@@ -1003,9 +1034,9 @@ ApplicationWindow {
                                     anchors.right: parent.right
                                     text: "×"
                                     flatStyle: true
-                                    Accessible.name: "Forget " + recentRow.modelData.host
+                                    Accessible.name: app.t("Forget %1").arg(recentRow.modelData.host)
                                     ToolTip.visible: hovered
-                                    ToolTip.text: "Forget this recorder"
+                                    ToolTip.text: app.t("Forget this recorder")
                                     onClicked: {
                                         recentMenu.close();
                                         send({op: "forget", host: recentRow.modelData.host});
@@ -1020,14 +1051,14 @@ ApplicationWindow {
                     id: user
 
                     enabled: !busy
-                    placeholderText: "Username"
+                    placeholderText: app.t("Username")
                 }
 
                 Field {
                     id: password
 
                     enabled: !busy
-                    placeholderText: "Password"
+                    placeholderText: app.t("Password")
                     echoMode: TextInput.Password
                 }
 
@@ -1057,7 +1088,7 @@ ApplicationWindow {
 
                     contentItem: Txt {
                         leftPadding: 25
-                        text: "Allow untrusted certificates"
+                        text: app.t("Allow untrusted certificates")
                         font.pixelSize: 13
                     }
 
@@ -1067,12 +1098,12 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     Layout.preferredHeight: 36
-                    text: failure || (allow.checked ? "Encrypted, but the recorder’s identity isn’t verified. Use only on a trusted network." : "The recorder must present a trusted certificate.")
+                    text: app.message(failure) || (allow.checked ? app.t("Encrypted, but the recorder’s identity isn’t verified. Use only on a trusted network.") : app.t("The recorder must present a trusted certificate."))
                     color: failure ? alarm : muted
                 }
 
                 Action {
-                    text: busy ? "Connecting…" : "Connect"
+                    text: busy ? app.t("Connecting…") : app.t("Connect")
                     primary: true
                     enabled: !busy && host.text.trim() !== "" && user.text !== "" && password.text !== ""
                     Layout.fillWidth: true
@@ -1121,7 +1152,7 @@ ApplicationWindow {
                 }
 
                 Caption {
-                    text: host.text === "demo.invalid" ? "Offline demo" : host.text
+                    text: host.text === "demo.invalid" ? app.t("Offline demo") : host.text
                     height: 30
                     elide: Text.ElideRight
                     width: Math.min(200, Math.max(0, headerActions.x - 245))
@@ -1140,36 +1171,36 @@ ApplicationWindow {
                 Caption {
                     height: 34
                     visible: app.width >= 1210
-                    text: order.length + " viewing    /    " + cameras.length + " cameras"
+                    text: app.t("%1 viewing    /    %2 cameras").arg(order.length).arg(cameras.length)
                 }
 
                 Action {
-                    text: "Alerts" + (alertRows.length ? "  " + alertRows.length + (historyMore ? "+" : "") : "")
+                    text: app.t("Alerts") + (alertRows.length ? "  " + alertRows.length + (historyMore ? "+" : "") : "")
                     primary: drawer === "Alerts"
                     onClicked: drawer = primary ? "" : "Alerts"
                 }
 
                 Action {
-                    text: "↓  Downloads" + (exporting ? "  " + pending.length + " · " + pending[0].percent + "%" : "")
+                    text: "↓  " + app.t("Downloads") + (exporting ? "  " + pending.length + " · " + pending[0].percent + "%" : "")
                     primary: drawer === "Downloads"
                     onClicked: drawer = primary ? "" : "Downloads"
                 }
 
                 Action {
-                    text: "Full screen"
+                    text: app.t("Full screen")
                     enabled: active >= 0
                     onClicked: fullscreen(active)
                 }
 
                 Action {
                     id: gridSettingsButton
-                    text: "Settings"
+                    text: app.t("Settings")
                     onClicked: gridSettings.open()
                 }
 
                 Action {
                     id: disconnectButton
-                    text: "Disconnect"
+                    text: app.t("Disconnect")
                     enabled: !exporting
                     flatStyle: true
                     onClicked: {
@@ -1211,7 +1242,7 @@ ApplicationWindow {
                 spacing: 12
 
                 Caption {
-                    text: "CAMERAS"
+                    text: app.t("CAMERAS")
                     font.letterSpacing: 1.6
                     Layout.leftMargin: 6
                     Layout.topMargin: 8
@@ -1255,7 +1286,7 @@ ApplicationWindow {
                         Caption {
                             x: 26
                             y: 31
-                            text: modelData.resolution || "Channel " + (index + 1)
+                            text: modelData.resolution || app.t("Channel %1").arg(index + 1)
                         }
 
                         Txt {
@@ -1278,7 +1309,7 @@ ApplicationWindow {
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
                             ToolTip.visible: containsMouse && !pressed
                             ToolTip.delay: 800
-                            ToolTip.text: "Right-click to copy camera GUID"
+                            ToolTip.text: app.t("Right-click to copy camera GUID")
                             onPressed: (m) => {
                                 origin = Qt.point(m.x, m.y);
                             }
@@ -1295,7 +1326,7 @@ ApplicationWindow {
                                     copyField.text = modelData.id;
                                     copyField.selectAll();
                                     copyField.copy();
-                                    toast("Copied GUID for " + modelData.name);
+                                    toast(app.t("Copied GUID for %1").arg(modelData.name));
                                 } else if (dragging >= 0)
                                     dropCamera();
                                 else if (selected && m.x > width - 36)
@@ -1314,7 +1345,7 @@ ApplicationWindow {
                 }
 
                 Action {
-                    text: order.length ? "Clear grid" : "View all"
+                    text: order.length ? app.t("Clear grid") : app.t("View all")
                     Layout.fillWidth: true
                     onClicked: {
                         if (order.length) {
@@ -1330,7 +1361,7 @@ ApplicationWindow {
                 }
 
                 Caption {
-                    text: "Drag to arrange\nDouble-click to expand\nScroll to zoom"
+                    text: app.t("Drag to arrange\nDouble-click to expand\nScroll to zoom")
                     lineHeight: 1.45
                     Layout.leftMargin: 6
                     Layout.bottomMargin: 8
@@ -1380,13 +1411,13 @@ ApplicationWindow {
                 }
 
                 Txt {
-                    text: "Choose your view"
+                    text: app.t("Choose your view")
                     font.pixelSize: 22
                     anchors.horizontalCenter: parent.horizontalCenter
                 }
 
                 Caption {
-                    text: "Click or drag a camera here to begin."
+                    text: app.t("Click or drag a camera here to begin.")
                 }
 
             }
@@ -1525,7 +1556,7 @@ ApplicationWindow {
 
                     Caption {
                         anchors.centerIn: parent
-                        text: tile.status
+                        text: app.message(tile.status)
                         visible: !!text
                         width: parent.width - 32
                         wrapMode: Text.WordWrap
@@ -1582,7 +1613,7 @@ ApplicationWindow {
 
                             Caption {
                                 height: 28
-                                text: tile.mode
+                                text: tile.mode.split("  ·  ").map(part => app.t(part)).join("  ·  ")
                                 color: accent
                             }
 
@@ -1636,7 +1667,7 @@ ApplicationWindow {
                         anchors.right: parent.right
                         anchors.top: parent.top
                         anchors.margins: 10
-                        text: solo < 0 ? "×" : "Exit"
+                        text: solo < 0 ? "×" : app.t("Exit")
                         leftPadding: 9
                         rightPadding: 9
                         implicitHeight: 29
@@ -1647,7 +1678,7 @@ ApplicationWindow {
                         visible: tile.status !== "" && tile.status !== "Connecting…"
                         anchors.horizontalCenter: parent.horizontalCenter
                         y: parent.height / 2 + 25
-                        text: "Retry"
+                        text: app.t("Retry")
                         onClicked: tile.refresh()
                     }
 
@@ -1677,7 +1708,7 @@ ApplicationWindow {
                 height: 48
 
                 Txt {
-                    text: drawer
+                    text: app.t(drawer)
                     font.pixelSize: 17
                     font.weight: Font.DemiBold
                     Layout.fillWidth: true
@@ -1686,7 +1717,7 @@ ApplicationWindow {
                 Action {
                     visible: drawer === "Downloads" && downloads.length > pending.length
                     flatStyle: true
-                    text: "Clear finished"
+                    text: app.t("Clear finished")
                     onClicked: downloads = pending.slice()
                 }
 
@@ -1711,7 +1742,7 @@ ApplicationWindow {
                     Layout.fillWidth: true
 
                     Action {
-                        text: onlyGrid ? "In grid" : "All cameras"
+                        text: onlyGrid ? app.t("In grid") : app.t("All cameras")
                         primary: onlyGrid
                         implicitHeight: 29
                         onClicked: onlyGrid = !onlyGrid
@@ -1720,7 +1751,7 @@ ApplicationWindow {
                     Caption {
                         Layout.fillWidth: true
                         horizontalAlignment: Text.AlignHCenter
-                        text: Qt.formatDateTime(new Date(day), "ddd, d MMM")
+                        text: app.calendarLocale.toString(new Date(day), "ddd, d MMM")
                     }
 
                     Action {
@@ -1729,7 +1760,7 @@ ApplicationWindow {
                         enabled: !historyToken
                         onClicked: resetAlerts()
                         ToolTip.visible: hovered
-                        ToolTip.text: "Refresh this day"
+                        ToolTip.text: app.t("Refresh this day")
                     }
 
                 }
@@ -1739,14 +1770,14 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     color: alarm
                     wrapMode: Text.Wrap
-                    text: historyError + (currentCoverage?.ranges ? " Showing alarm recordings for cameras in the grid." : " Select a camera to search its alarm recordings.")
+                    text: app.message(historyError) + " " + (currentCoverage?.ranges ? app.t("Showing alarm recordings for cameras in the grid.") : app.t("Select a camera to search its alarm recordings."))
                 }
 
                 Action {
                     visible: !!historyError && !currentCoverage?.ranges
                     Layout.fillWidth: true
                     enabled: active >= 0 && !historyToken
-                    text: "Find next alarm recording"
+                    text: app.t("Find next alarm recording")
                     onClicked: findAlarm()
                 }
 
@@ -1762,7 +1793,7 @@ ApplicationWindow {
                     Caption {
                         anchors.centerIn: parent
                         visible: !alertRows.length
-                        text: historyToken ? "Checking recordings…" : onlyGrid ? "No alerts for this view" : "No alerts for this day"
+                        text: historyToken ? app.t("Checking recordings…") : onlyGrid ? app.t("No alerts for this view") : app.t("No alerts for this day")
                     }
 
                     ScrollBar.vertical: ScrollBar {
@@ -1777,6 +1808,8 @@ ApplicationWindow {
                         })
                         readonly property var photo: thumbnails[imageKey(modelData)]
                         readonly property bool previewLoaded: alertImage.status === Image.Ready
+                        readonly property string description: ["Alarm recording", "Surveillance event"].includes(modelData.detail)
+                                                              ? app.t(modelData.detail) : modelData.detail || ""
 
                         width: ListView.view.width - 6
                         height: 96
@@ -1804,7 +1837,7 @@ ApplicationWindow {
 
                             Caption {
                                 anchors.centerIn: parent
-                                text: alertCard.photo === undefined ? "…" : alertCard.photo ? "" : "No preview"
+                                text: alertCard.photo === undefined ? "…" : alertCard.photo ? "" : app.t("No preview")
                             }
 
                         }
@@ -1830,7 +1863,7 @@ ApplicationWindow {
 
                             Caption {
                                 width: parent.width
-                                text: modelData.detail || "Camera alarm"
+                                text: alertCard.description || app.t("Camera alarm")
                                 wrapMode: Text.Wrap
                                 maximumLineCount: 2
                                 elide: Text.ElideRight
@@ -1847,7 +1880,7 @@ ApplicationWindow {
                             onClicked: playAlert(modelData)
                             ToolTip.visible: containsMouse
                             ToolTip.delay: 800
-                            ToolTip.text: (modelData.detail || "Play camera alarm").replace(/</g, "&lt;")
+                            ToolTip.text: (alertCard.description || app.t("Play camera alarm")).replace(/</g, "&lt;")
                         }
 
                         Action {
@@ -1857,11 +1890,11 @@ ApplicationWindow {
                             implicitHeight: 24
                             leftPadding: 8
                             rightPadding: 8
-                            text: "Clip"
+                            text: app.t("Clip")
                             flatStyle: true
                             onClicked: markAlert(modelData)
                             ToolTip.visible: hovered
-                            ToolTip.text: "Select 10 seconds before and 20 seconds after this alert"
+                            ToolTip.text: app.t("Select 10 seconds before and 20 seconds after this alert")
                         }
 
                     }
@@ -1872,7 +1905,7 @@ ApplicationWindow {
                     visible: historyMore && !historyError
                     Layout.fillWidth: true
                     enabled: !historyToken
-                    text: historyToken ? "Loading…" : "Load older alerts"
+                    text: historyToken ? app.t("Loading…") : app.t("Load older alerts")
                     onClicked: getAlerts(true)
                 }
 
@@ -1894,7 +1927,7 @@ ApplicationWindow {
                 Caption {
                     anchors.centerIn: parent
                     visible: !downloads.length
-                    text: "Drag a range on the timeline,\nthen choose Export MP4."
+                    text: app.t("Drag a range on the timeline,\nthen choose Export MP4.")
                     horizontalAlignment: Text.AlignHCenter
                     lineHeight: 1.5
                 }
@@ -1946,7 +1979,7 @@ ApplicationWindow {
                         }
 
                         Caption {
-                            text: job.name + "  ·  " + Qt.formatDateTime(new Date(job.start), "d MMM") + "  " + time(job.start) + " – " + time(job.end)
+                            text: job.name + "  ·  " + app.calendarLocale.toString(new Date(job.start), "d MMM") + "  " + time(job.start) + " – " + time(job.end)
                             elide: Text.ElideRight
                             Layout.fillWidth: true
                         }
@@ -1973,13 +2006,13 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                                 color: tint
                                 elide: Text.ElideRight
-                                text: job.status + (!job.done ? "  " + job.percent + "%" : "") + (job.bytes ? "  ·  " + (job.bytes / 1.04858e+06).toFixed(1) + " MiB" : "")
+                                text: app.t(job.status) + (!job.done ? "  " + job.percent + "%" : "") + (job.bytes ? "  ·  " + (job.bytes / 1.04858e+06).toLocaleString(app.calendarLocale, "f", 1) + " MiB" : "")
                             }
 
                             Action {
                                 implicitHeight: 28
                                 enabled: job.status !== "Cancelling"
-                                text: !job.done ? "Cancel" : job.status === "Saved" ? "Folder" : "Retry"
+                                text: !job.done ? app.t("Cancel") : job.status === "Saved" ? app.t("Folder") : app.t("Retry")
                                 onClicked: {
                                     if (!job.done)
                                         cancelDownload(job);
@@ -1994,7 +2027,7 @@ ApplicationWindow {
 
                         Caption {
                             visible: !!job.error
-                            text: job.error
+                            text: app.message(job.error)
                             color: alarm
                             wrapMode: Text.Wrap
                             Layout.fillWidth: true
@@ -2031,7 +2064,7 @@ ApplicationWindow {
                 }
 
                 Action {
-                    text: "●  Live"
+                    text: app.t("●  Live")
                     primary: !start && day === midnight(now, 0)
                     onClicked: {
                         seek(0);
@@ -2041,7 +2074,7 @@ ApplicationWindow {
 
                 Action {
                     visible: start > 0
-                    text: pausedAt ? "Resume" : "Pause"
+                    text: pausedAt ? app.t("Resume") : app.t("Pause")
                     onClicked: pause()
                 }
 
@@ -2058,7 +2091,7 @@ ApplicationWindow {
                 }
 
                 Action {
-                    text: "Export MP4"
+                    text: app.t("Export MP4")
                     enabled: active >= 0 && markOut > markIn
                     onClicked: save.open()
                 }
@@ -2246,7 +2279,7 @@ ApplicationWindow {
                 y: 136
 
                 Caption {
-                    text: "●  Recording"
+                    text: app.t("●  Recording")
                     color: accent
                     visible: !!currentCoverage?.id || timelineRows.some((e) => {
                         return !e.event;
@@ -2254,7 +2287,7 @@ ApplicationWindow {
                 }
 
                 Caption {
-                    text: "●  Event"
+                    text: app.t("●  Event")
                     color: alarm
                     visible: timelineRows.some((e) => {
                         return e.event;
@@ -2262,7 +2295,7 @@ ApplicationWindow {
                 }
 
                 Caption {
-                    text: "No interval index"
+                    text: app.t("No interval index")
                     visible: !timelineRows.length && !currentCoverage?.id
                 }
 
@@ -2271,12 +2304,12 @@ ApplicationWindow {
                 }
 
                 Caption {
-                    text: "Hover to preview   ·   Drag to export   ·   J / L  ±10 s"
-                    visible: footer.width > 690
+                    text: app.t("Hover to preview   ·   Drag to export   ·   J / L  ±10 s")
+                    visible: footer.width > (app.language === "pl" ? 765 : 690)
                 }
 
                 Action {
-                    text: "Fit day"
+                    text: app.t("Fit day")
                     flatStyle: true
                     implicitHeight: 26
                     onClicked: bar.resetView()
@@ -2315,7 +2348,7 @@ ApplicationWindow {
             Caption {
                 anchors.horizontalCenter: parent.horizontalCenter
                 y: 56
-                text: peek.photo ? "" : peek.gap ? "No recording" : peek.photo === undefined ? "Loading preview…" : "No preview"
+                text: peek.photo ? "" : peek.gap ? app.t("No recording") : peek.photo === undefined ? app.t("Loading preview…") : app.t("No preview")
             }
 
             RowLayout {
@@ -2417,11 +2450,11 @@ ApplicationWindow {
                     width: parent.width
                     Action {
                         text: "‹"
-                        Accessible.name: "Previous month"
+                        Accessible.name: app.t("Previous month")
                         onClicked: dates.browse(dates.monthStart(dates.month, -1))
                     }
                     Txt {
-                        text: Qt.formatDateTime(new Date(dates.month), "MMMM yyyy")
+                        text: app.calendarLocale.standaloneMonthName(new Date(dates.month).getMonth()) + " " + new Date(dates.month).getFullYear()
                         font.pixelSize: 16
                         font.weight: Font.DemiBold
                         horizontalAlignment: Text.AlignHCenter
@@ -2429,7 +2462,7 @@ ApplicationWindow {
                     }
                     Action {
                         text: "›"
-                        Accessible.name: "Next month"
+                        Accessible.name: app.t("Next month")
                         enabled: dates.following <= dates.today
                         onClicked: dates.browse(dates.following)
                     }
@@ -2438,7 +2471,7 @@ ApplicationWindow {
                 Row {
                     width: parent.width
                     Repeater {
-                        model: ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+                        model: app.language === "pl" ? ["Pn", "Wt", "Śr", "Cz", "Pt", "So", "Nd"] : ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
                         delegate: Caption {
                             required property string modelData
                             width: parent.width / 7
@@ -2466,7 +2499,7 @@ ApplicationWindow {
                             opacity: a < dates.month || a >= dates.following ? 0 : enabled ? 1 : 0.3
                             enabled: !!info && gridIds.length > 0
                             hoverEnabled: true
-                            Accessible.name: date(a) + (events ? ", recording and events" : recorded ? ", recording" : "")
+                            Accessible.name: date(a) + (events ? app.t(", recording and events") : recorded ? app.t(", recording") : "")
                             onClicked: dates.choose(a)
                             background: Item {
                                 Rectangle {
@@ -2501,10 +2534,10 @@ ApplicationWindow {
 
                 RowLayout {
                     width: parent.width
-                    Caption { text: "●  Recording"; color: accent }
-                    Caption { text: "◯  Events"; color: alarm; Layout.fillWidth: true }
+                    Caption { text: app.t("●  Recording"); color: accent }
+                    Caption { text: app.t("◯  Events"); color: alarm; Layout.fillWidth: true }
                     Action {
-                        text: "Today"
+                        text: app.t("Today")
                         implicitHeight: 26
                         onClicked: dates.browse(dates.monthStart(dates.today))
                     }
@@ -2515,13 +2548,13 @@ ApplicationWindow {
                     Caption {
                         Layout.fillWidth: true
                         elide: Text.ElideRight
-                        text: !gridIds.length ? "Add a camera to the grid" :
-                              scanning ? "Checking days…  " + scanDone + " / " + scanTotal :
-                              scanIncomplete || historyError ? "Some data unavailable" : "Cameras in grid  ·  " + gridIds.length
+                        text: !gridIds.length ? app.t("Add a camera to the grid") :
+                              scanning ? app.t("Checking days…") + "  " + scanDone + " / " + scanTotal :
+                              scanIncomplete || historyError ? app.t("Some data unavailable") : app.t("Cameras in grid") + "  ·  " + gridIds.length
                     }
                     Action {
                         implicitHeight: 27
-                        text: scanning ? "Stop" : "Refresh"
+                        text: scanning ? app.t("Stop") : app.t("Refresh")
                         enabled: gridIds.length > 0
                         onClicked: scanning ? stopScan() : scan(true)
                     }
@@ -2544,9 +2577,9 @@ ApplicationWindow {
         FileDialog {
             id: save
 
-            title: active >= 0 ? "Export " + cameras[active].name : "Export"
+            title: active >= 0 ? app.t("Export %1").arg(cameras[active].name) : app.t("Export")
             fileMode: FileDialog.SaveFile
-            nameFilters: ["MP4 video (*.mp4)"]
+            nameFilters: [app.t("MP4 video (*.mp4)")]
             defaultSuffix: "mp4"
             onAccepted: {
                 enqueue(cameras[active], decodeURIComponent(selectedFile.toString().replace(/^file:\/\//, "")), markIn, markOut);
@@ -2585,7 +2618,7 @@ ApplicationWindow {
                 id: message
 
                 anchors.centerIn: parent
-                text: notice
+                text: app.t(notice)
             }
 
         }
@@ -2597,13 +2630,15 @@ ApplicationWindow {
 
         property int limit: 4
         property bool hardware: true
-        readonly property bool dirty: limit !== app.parallelRequests || hardware !== app.hardwareAcceleration
+        property string selectedLanguage: "en"
+        readonly property bool dirty: selectedLanguage !== app.language || limit !== app.parallelRequests || hardware !== app.hardwareAcceleration
 
         function apply() {
             let restart = hardware !== app.hardwareAcceleration;
             app.parallelRequests = limit;
             app.hardwareAcceleration = hardware;
-            app.send({op: "settings", host: host.text.trim(), hardware: hardware, parallel: limit});
+            app.language = selectedLanguage;
+            app.send({op: "settings", host: host.text.trim(), hardware: hardware, parallel: limit, language: selectedLanguage});
             if (restart && app.connected && !app.pausedAt)
                 app.revision++;
             close();
@@ -2611,12 +2646,13 @@ ApplicationWindow {
 
         anchors.centerIn: parent
         width: 376
-        height: 350
+        height: 418
         padding: 22
         modal: true
         focus: true
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         onAboutToShow: {
+            selectedLanguage = app.language;
             limit = app.parallelRequests;
             hardware = app.hardwareAcceleration;
         }
@@ -2632,7 +2668,7 @@ ApplicationWindow {
             spacing: 8
 
             Txt {
-                text: "Settings"
+                text: app.t("Settings")
                 font.pixelSize: 21
                 font.weight: Font.DemiBold
             }
@@ -2646,9 +2682,9 @@ ApplicationWindow {
                 }
                 TabButton {
                     width: 74
-                    text: "General"
+                    text: app.t("General")
                     contentItem: Txt {
-                        text: "General"
+                        text: app.t("General")
                         horizontalAlignment: Text.AlignHCenter
                         color: accent
                         font.weight: Font.DemiBold
@@ -2662,13 +2698,36 @@ ApplicationWindow {
             RowLayout {
                 Layout.fillWidth: true
                 Txt {
-                    text: "Hardware acceleration"
+                    text: app.t("Language")
+                    font.weight: Font.DemiBold
+                    Layout.fillWidth: true
+                }
+                Action {
+                    text: "English"
+                    primary: settingsPopup.selectedLanguage === "en"
+                    Accessible.checkable: true
+                    Accessible.checked: primary
+                    onClicked: settingsPopup.selectedLanguage = "en"
+                }
+                Action {
+                    text: "Polski"
+                    primary: settingsPopup.selectedLanguage === "pl"
+                    Accessible.checkable: true
+                    Accessible.checked: primary
+                    onClicked: settingsPopup.selectedLanguage = "pl"
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Txt {
+                    text: app.t("Hardware acceleration")
                     font.weight: Font.DemiBold
                     Layout.fillWidth: true
                 }
                 Switch {
                     id: acceleration
-                    Accessible.name: "Hardware acceleration"
+                    Accessible.name: app.t("Hardware acceleration")
                     enabled: !app.softwareOnly
                     checked: enabled && settingsPopup.hardware
                     onToggled: settingsPopup.hardware = checked
@@ -2698,8 +2757,8 @@ ApplicationWindow {
             Caption {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                text: app.softwareOnly ? "QVRPLAY_SOFTWARE forces CPU decoding for this session." :
-                      "Use VA-API for video decoding when available. Changing this restarts the visible streams."
+                text: app.softwareOnly ? app.t("QVRPLAY_SOFTWARE forces CPU decoding for this session.") :
+                      app.t("Use %1 for video decoding when available. Changing this restarts the visible streams.").arg(Qt.platform.os === "windows" ? "D3D11VA" : "VA-API")
             }
 
             Rectangle { Layout.fillWidth: true; height: 1; color: line }
@@ -2707,7 +2766,7 @@ ApplicationWindow {
             RowLayout {
                 Layout.fillWidth: true
                 Txt {
-                    text: "Parallel requests"
+                    text: app.t("Parallel requests")
                     font.weight: Font.DemiBold
                     Layout.fillWidth: true
                 }
@@ -2717,7 +2776,7 @@ ApplicationWindow {
                     implicitHeight: 30
                     leftPadding: 0
                     rightPadding: 0
-                    Accessible.name: "Decrease parallel requests"
+                    Accessible.name: app.t("Decrease parallel requests")
                     enabled: settingsPopup.limit > 1
                     onClicked: settingsPopup.limit--
                 }
@@ -2732,7 +2791,7 @@ ApplicationWindow {
                     implicitHeight: 30
                     leftPadding: 0
                     rightPadding: 0
-                    Accessible.name: "Increase parallel requests"
+                    Accessible.name: app.t("Increase parallel requests")
                     enabled: settingsPopup.limit < 16
                     onClicked: settingsPopup.limit++
                 }
@@ -2740,19 +2799,19 @@ ApplicationWindow {
             Caption {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                text: "Allow 1–16 simultaneous requests to the recorder. Default is 4. Try 2 if the recorder reports HTTP 503."
+                text: app.t("Allow 1–16 simultaneous requests to the recorder. Default is 4. Try 2 if the recorder reports HTTP 503.")
             }
             RowLayout {
                 Layout.fillWidth: true
                 Layout.topMargin: 8
                 Item { Layout.fillWidth: true }
                 Action {
-                    text: "Cancel"
+                    text: app.t("Cancel")
                     flatStyle: true
                     onClicked: settingsPopup.close()
                 }
                 Action {
-                    text: "Apply"
+                    text: app.t("Apply")
                     primary: true
                     enabled: settingsPopup.dirty
                     onClicked: settingsPopup.apply()
