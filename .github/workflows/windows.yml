@@ -1,0 +1,42 @@
+name: Windows portable ZIP
+on:
+  workflow_call:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['tools/version.py', 'ci/version.sh', 'src/**', 'ui/**', 'assets/**', 'tests/**', 'Cargo.*', 'build.rs', 'ci/windows/**', 'packaging/windows*', 'docs/windows.md', '.github/workflows/windows.yml']
+  pull_request:
+    paths: ['tools/version.py', 'ci/version.sh', 'src/**', 'ui/**', 'assets/**', 'tests/**', 'Cargo.*', 'build.rs', 'ci/windows/**', 'packaging/windows*', 'docs/windows.md', '.github/workflows/windows.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check release tag and derive version
+        run: ci/version.sh
+      - name: Cross-build and check portable ZIP
+        run: |
+          docker build -t qvrplay-mingw ci/windows
+          mkdir -p "$RUNNER_TEMP/work"
+          docker run --rm -e QVRPLAY_VERSION -e CARGO_TARGET_DIR=/work \
+            -v "$GITHUB_WORKSPACE:/source:ro" -v "$RUNNER_TEMP/work:/work" \
+            qvrplay-mingw bash packaging/windows-build.sh
+          zip="$RUNNER_TEMP/work/windows/QVRPlay-$QVRPLAY_VERSION-win64.zip"
+          unzip -tq "$zip"
+          unzip -p "$zip" "QVRPlay-$QVRPLAY_VERSION-win64/qvrplay.exe" > "$RUNNER_TEMP/qvrplay.exe"
+          grep -aFq "$QVRPLAY_VERSION" "$RUNNER_TEMP/qvrplay.exe"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: QVRPlay-${{ env.QVRPLAY_VERSION }}-win64
+          path: ${{ runner.temp }}/work/windows/QVRPlay-${{ env.QVRPLAY_VERSION }}-win64.zip
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error

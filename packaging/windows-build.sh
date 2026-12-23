@@ -27,7 +27,7 @@ if [ ! -f "$dir/ffmpeg/.complete" ] || [ "$project/packaging/windows-ffmpeg.sh" 
         touch "$QVRPLAY_FFMPEG_DIR/.complete"
     )
 fi
-QVRPLAY_VERSION=$(python3 tools/version.py)
+QVRPLAY_VERSION=${QVRPLAY_VERSION:-$(python3 tools/version.py)}
 export QVRPLAY_VERSION
 cargo build --release --locked --target "$target"
 mkdir -p "$QVRPLAY_NOTICES"

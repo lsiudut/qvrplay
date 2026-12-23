@@ -1,12 +1,12 @@
-name: Android preview
+name: Android APK
 on:
+  workflow_call:
   workflow_dispatch:
   push:
     branches: [main]
-    tags: ['v*']
-    paths: ['tools/version.py', 'ci/version.sh', 'Cargo.toml', 'tests/version.py', 'android/**', 'src/qvr/**', '.github/workflows/android.yml', 'assets/demo.h264', 'tests/sample.hevc']
+    paths: ['tools/version.py', 'ci/version.sh', 'Cargo.toml', 'tests/version.py', 'android/**', 'Cargo.lock', 'src/qvr/**', '.github/workflows/android.yml', 'assets/demo.h264', 'tests/sample.hevc']
   pull_request:
-    paths: ['tools/version.py', 'ci/version.sh', 'Cargo.toml', 'tests/version.py', 'android/**', 'src/qvr/**', '.github/workflows/android.yml', 'assets/demo.h264', 'tests/sample.hevc']
+    paths: ['tools/version.py', 'ci/version.sh', 'Cargo.toml', 'tests/version.py', 'android/**', 'Cargo.lock', 'src/qvr/**', '.github/workflows/android.yml', 'assets/demo.h264', 'tests/sample.hevc']
 
 permissions:
   contents: read
@@ -36,18 +36,27 @@ jobs:
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-linux-android
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.3.13750724"
-      - name: Test, build and verify preview
+      - name: Test and verify APK
         run: |
-          android/build.sh testDebugUnitTest lintDebug assembleDebug
-          apk=android/build/outputs/apk/debug/qvrplay-debug.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$apk"
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
+            android/build.sh testReleaseUnitTest lintRelease assembleRelease
+            apk=android/build/outputs/apk/release/qvrplay-release-unsigned.apk
+            suffix=unsigned
+          else
+            android/build.sh testDebugUnitTest lintDebug assembleDebug
+            apk=android/build/outputs/apk/debug/qvrplay-debug.apk
+            "$tools/apksigner" verify "$apk"
+            suffix=debug
+          fi
           unzip -t "$apk" lib/arm64-v8a/libqvrplay_android.so
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/manifest"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/manifest"
           grep -F "versionName='$QVRPLAY_VERSION'" "$RUNNER_TEMP/manifest"
           grep -F "versionCode='$(python3 tools/version.py --field android_code)'" "$RUNNER_TEMP/manifest"
-          cp "$apk" "$RUNNER_TEMP/QVRPlay-$QVRPLAY_VERSION-arm64-debug.apk"
+          cp "$apk" "$RUNNER_TEMP/QVRPlay-$QVRPLAY_VERSION-arm64-$suffix.apk"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: QVRPlay-${{ env.QVRPLAY_VERSION }}-android-arm64
-          path: ${{ runner.temp }}/QVRPlay-${{ env.QVRPLAY_VERSION }}-arm64-debug.apk
+          path: ${{ runner.temp }}/QVRPlay-${{ env.QVRPLAY_VERSION }}-arm64-*.apk
+          retention-days: 7
           if-no-files-found: error

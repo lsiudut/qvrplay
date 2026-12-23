@@ -1,19 +1,50 @@
-# Preview builds
+# Builds and releases
 
-The two files under `.github/workflows/` run independently. Each asks GitHub for a fresh Ubuntu runner with read access to the repository. Neither publishes a release or pushes commits.
+A push to `main` or a pull request runs the builds affected by the changed paths. To run one manually, open **Actions**, select a platform and choose **Run workflow**. Download the artifact ZIP from the run summary within seven days. Extract the outer ZIP to get the platform package.
 
-| Workflow | What it checks | Download |
+| Workflow | Checks | Preview |
 | --- | --- | --- |
-| [Android preview](../.github/workflows/android.yml) | Gradle unit tests, lint, APK signature and presence of the ARM64 Rust library | `QVRPlay-<version>-android-arm64` |
-| [Linux AppImage](../.github/workflows/linux.yml) | Rust tests, desktop entry, four-camera playback and bundled ONNX Runtime initialization | `QVRPlay-<version>-linux-x86_64` |
+| [Linux](../.github/workflows/linux.yml) | Rust tests, four-camera playback, bundled ONNX Runtime, embedded version | x86-64 AppImage |
+| [Windows](../.github/workflows/windows.yml) | MinGW cross-build, DLL dependencies, ZIP integrity, embedded version | Experimental unsigned x64 ZIP |
+| [Android](../.github/workflows/android.yml) | Unit tests, lint, ARM64 library, version, debug signature | ARM64 debug APK |
 
-## Run and inspect a build
+## Configure releases once
 
-1. A pull request or push to `main` starts the workflows whose `paths` match the changed files. For example, changing `src/qvr/` runs both. A README edit alone runs neither. Pushing a `v*` tag runs both workflows. Each validates the tag against the manifest and checks the version embedded in its artifact. See [versioning](../docs/versioning.md).
-2. Once the workflows are on the default branch, you can also open **Actions**, choose a workflow and select **Run workflow** to build a branch manually.
-3. Open a run to see its steps and logs. A successful run offers a ZIP under **Artifacts** at the bottom of the summary. Extract it before using the files.
+1. Allow GitHub-authored actions in **Settings → Actions → General**. Keep the default token read-only. Only the publishing job requests `contents: write`.
+2. In **Settings → Rules → Rulesets**, restrict creation, updates and deletion of `v*` tags to trusted maintainers. Tagged commits supply executable workflow code. Review them before tagging.
+3. In **Settings → Environments**, create `android-release`. Under deployment branches and tags select **Selected branches and tags** and add a **tag** rule for `v*`. Leave required reviewers off for automatic publication.
+4. Choose one permanent Android signing key. Keep a secure backup of the keystore and passwords away from the checkout. For a new key run the following in a private directory. Enter a strong password when prompted.
 
-The Android APK is a debug build for ARM64 phones. A fresh runner can generate a different signing key each time. Android may refuse an in-place update, and uninstalling removes saved app data. Use a persistent private signing key before offering regular updates. The workflow needs no signing secrets.
+```sh
+keytool -genkeypair -storetype PKCS12 -keystore qvrplay.p12 -alias qvrplay \
+  -keyalg RSA -keysize 4096 -validity 12000
+```
+
+Add these **environment secrets** to `android-release`. With GitHub CLI authenticated, run the following from the repository, adjusting the path. Enter the same password at both prompts for the PKCS12 key above.
+
+```sh
+base64 -w0 /private/path/qvrplay.p12 | gh secret set ANDROID_KEYSTORE_BASE64 --env android-release
+gh secret set ANDROID_KEY_ALIAS --env android-release --body qvrplay
+gh secret set ANDROID_KEYSTORE_PASSWORD --env android-release
+gh secret set ANDROID_KEY_PASSWORD --env android-release
+```
+
+Release signing runs on a separate runner after the Android build. Missing secrets stop publication. Sideloaded APK updates require the same signing identity. Switching from a debug build may require uninstalling once, which deletes local settings. Compare the signer SHA-256 fingerprint in the signing log with `keytool -list -v -keystore qvrplay.p12`.
+
+## Publish a version
+
+Only a newly pushed version tag starts [Publish release](../.github/workflows/release.yml). First merge the workflows and your changes into `main`, push and check the preview builds. Match the root Cargo version and follow the [versioning rules](../docs/versioning.md). For example, on a clean release commit run
+
+```sh
+git tag -a v0.2.0 -m 'QVR Play 0.2.0'
+python3 tools/version.py --check-tag v0.2.0 && git push upstream refs/tags/v0.2.0
+```
+
+Try `v0.2.0-rc.1` first for a public pre-release excluded from Latest. Use a new commit for the final tag. All three builds run in parallel. After all checks and signing succeed, GitHub CLI uploads the AppImage, Windows ZIP, signed APK and combined `SHA256SUMS` to a draft and publishes with generated release notes. The CLI uses the workflow token. No personal token is needed in CI.
+
+For transient failures use **Re-run failed jobs** on the original tag run while its artifacts are available. Inspect Releases first if publication was interrupted. Clean up any abandoned draft for that tag before retrying. Keep published tags fixed and use a new version for code fixes. Run `ci/test-publish.sh` to test the publication checks offline.
+
+## Try a Linux build
 
 On Linux, open a terminal in the extracted artifact directory and run
 

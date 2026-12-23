@@ -1,9 +1,9 @@
 name: Linux AppImage
 on:
+  workflow_call:
   workflow_dispatch:
   push:
     branches: [main]
-    tags: ['v*']
     paths: ['tools/version.py', 'ci/version.sh', 'src/**', 'ui/**', 'assets/**', 'tests/**', 'Cargo.*', 'build.rs', 'ci/appimage/**', '.github/workflows/linux.yml']
   pull_request:
     paths: ['tools/version.py', 'ci/version.sh', 'src/**', 'ui/**', 'assets/**', 'tests/**', 'Cargo.*', 'build.rs', 'ci/appimage/**', '.github/workflows/linux.yml']
@@ -35,4 +35,5 @@ jobs:
           name: QVRPlay-${{ env.QVRPLAY_VERSION }}-linux-x86_64
           path: ${{ runner.temp }}/work/out/
           compression-level: 0
+          retention-days: 7
           if-no-files-found: error

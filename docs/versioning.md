@@ -15,6 +15,8 @@ Only tags of the form `vMAJOR.MINOR.PATCH` and `vMAJOR.MINOR.PATCH-rc.N` on the 
 
 ## Preparing a release
 
+Configure [GitHub releases and Android signing](../ci/README.md#configure-releases-once) before pushing the first version tag.
+
 1. Set the target in the root `Cargo.toml`, refresh `Cargo.lock` with `cargo check`, and commit the change. Set a new target for a minor or major release. After a final tag the resolver automatically previews the next patch until the manifest is updated.
 2. On the clean release commit, create an annotated tag such as `git tag -a v0.2.0 -m "QVR Play 0.2.0"`. For a candidate use `v0.2.0-rc.1`. Make a new commit before tagging the final release.
 3. Run `python3 tools/version.py --check-tag v0.2.0` with the actual tag. An inconsistent tag fails the build. Push the commit and tag when ready.
