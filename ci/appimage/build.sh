@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 repo=$PWD
+: "${QVRPLAY_VERSION:?Pass the host version from tools/version.py}"
 recipe=$repo/ci/appimage
 work=/work
 qt=$work/qt

@@ -3,9 +3,10 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['src/**', 'ui/**', 'assets/**', 'tests/**', 'Cargo.*', 'build.rs', 'ci/appimage/**', '.github/workflows/linux.yml']
+    tags: ['v*']
+    paths: ['tools/version.py', 'ci/version.sh', 'src/**', 'ui/**', 'assets/**', 'tests/**', 'Cargo.*', 'build.rs', 'ci/appimage/**', '.github/workflows/linux.yml']
   pull_request:
-    paths: ['src/**', 'ui/**', 'assets/**', 'tests/**', 'Cargo.*', 'build.rs', 'ci/appimage/**', '.github/workflows/linux.yml']
+    paths: ['tools/version.py', 'ci/version.sh', 'src/**', 'ui/**', 'assets/**', 'tests/**', 'Cargo.*', 'build.rs', 'ci/appimage/**', '.github/workflows/linux.yml']
 
 permissions:
   contents: read
@@ -18,17 +19,20 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Check release tag and derive version
+        run: ci/version.sh
       - name: Prepare Debian builder
         run: docker build -t qvrplay-builder -f ci/appimage/Containerfile ci/appimage
       - name: Build, test and package
         run: |
           mkdir -p "$RUNNER_TEMP/work"
-          docker run --rm \
+          docker run --rm -e QVRPLAY_VERSION \
             -v "$GITHUB_WORKSPACE:/source:ro" -v "$RUNNER_TEMP/work:/work" \
             qvrplay-builder bash /source/ci/appimage/build.sh
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: qvrplay-linux-x86_64
+          name: QVRPlay-${{ env.QVRPLAY_VERSION }}-linux-x86_64
           path: ${{ runner.temp }}/work/out/
           compression-level: 0
           if-no-files-found: error

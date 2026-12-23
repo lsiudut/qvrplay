@@ -31,7 +31,7 @@ python3 "$recipe/notices.py" "$doc/crates.txt"
 cp LICENSE /work/deps/{icu,runtime}-license.txt "$recipe"/sources.txt /work/ffmpeg/src/COPYING.LGPLv2.1 /usr/share/common-licenses/{LGPL-3,GPL-3} "$doc/"
 cp -R "$recipe" "$qt/sbom" "$doc/"
 mksquashfs "$dir" "$temp/image" -noappend -all-root -no-xattrs -no-progress -comp zstd
-app=/work/out/QVRPlay-x86_64.AppImage
+app="/work/out/QVRPlay-$QVRPLAY_VERSION-x86_64.AppImage"
 cat /work/deps/runtime-20251108 "$temp/image" > "$app"
 chmod +x "$app"
 
@@ -47,6 +47,7 @@ for obj in map(json.loads, sys.stdin):
 cd "$temp"
 unset LD_LIBRARY_PATH PKG_CONFIG_PATH QVRPLAY_MOC
 "$app" --appimage-extract >/dev/null
+test "$(./squashfs-root/AppRun --version)" = "QVR Play $QVRPLAY_VERSION"
 export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QVRPLAY_SOFTWARE=1
 status=0
 timeout 10 ./squashfs-root/AppRun --demo --debug >demo.log 2>&1 || status=$?
@@ -65,4 +66,4 @@ if [[ -n ${QVRPLAY_TEST_MODEL:-} ]]; then
     ./squashfs-root/AppRun --ignored --exact detection::tests::reopen_and_run_model
 fi
 cd /work/out
-sha256sum QVRPlay-x86_64.AppImage | tee SHA256SUMS
+sha256sum "${app##*/}" | tee SHA256SUMS

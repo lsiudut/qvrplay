@@ -3,9 +3,10 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['android/**', 'src/qvr/**', '.github/workflows/android.yml', 'assets/demo.h264', 'tests/sample.hevc']
+    tags: ['v*']
+    paths: ['tools/version.py', 'ci/version.sh', 'Cargo.toml', 'tests/version.py', 'android/**', 'src/qvr/**', '.github/workflows/android.yml', 'assets/demo.h264', 'tests/sample.hevc']
   pull_request:
-    paths: ['android/**', 'src/qvr/**', '.github/workflows/android.yml', 'assets/demo.h264', 'tests/sample.hevc']
+    paths: ['tools/version.py', 'ci/version.sh', 'Cargo.toml', 'tests/version.py', 'android/**', 'src/qvr/**', '.github/workflows/android.yml', 'assets/demo.h264', 'tests/sample.hevc']
 
 permissions:
   contents: read
@@ -20,6 +21,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Check release tag and derive version
+        run: ci/version.sh
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
@@ -38,8 +42,12 @@ jobs:
           apk=android/build/outputs/apk/debug/qvrplay-debug.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$apk"
           unzip -t "$apk" lib/arm64-v8a/libqvrplay_android.so
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/manifest"
+          grep -F "versionName='$QVRPLAY_VERSION'" "$RUNNER_TEMP/manifest"
+          grep -F "versionCode='$(python3 tools/version.py --field android_code)'" "$RUNNER_TEMP/manifest"
+          cp "$apk" "$RUNNER_TEMP/QVRPlay-$QVRPLAY_VERSION-arm64-debug.apk"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: qvrplay-android-arm64
-          path: android/build/outputs/apk/debug/qvrplay-debug.apk
+          name: QVRPlay-${{ env.QVRPLAY_VERSION }}-android-arm64
+          path: ${{ runner.temp }}/QVRPlay-${{ env.QVRPLAY_VERSION }}-arm64-debug.apk
           if-no-files-found: error
