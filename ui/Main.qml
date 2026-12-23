@@ -107,6 +107,8 @@ ApplicationWindow {
             job = 0;
             phase = "";
             error = e.error || "";
+            if (error)
+                app.notify(error, true, "YOLO");
             if (!e.path)
                 return;
             if (!cached)
@@ -114,9 +116,11 @@ ApplicationWindow {
             if (app.previewSettings?.libraryOpen) {
                 app.previewSettings.modelFile = e.path;
                 app.previewSettings.libraryOpen = false;
-            } else if (app.connected) {
-                app.toast("Model ready in Settings → YOLO");
             }
+            if (app.connected && !app.previewSettings)
+                app.toast("Model ready in Settings → YOLO", false, "YOLO");
+            else
+                app.notify("Model ready in Settings → YOLO", false, "YOLO");
         }
     }
 
@@ -150,7 +154,7 @@ ApplicationWindow {
                     toggle(tile.index);
                 else
                     feeds = [];
-                app.toast(e.error);
+                app.toast(e.error, true, "YOLO", tile.modelData.name);
                 return;
             }
             if (tile.fresh(tile.sampleStamp)) {
@@ -199,7 +203,7 @@ ApplicationWindow {
         tile.snapshotResult = 0;
         if (!tile.hasFrame || !backend.capture(tile.token, i + 1)) {
             tile.snapshotFeedback(false);
-            toast("No frame to save");
+            toast("No frame to save", true, "Snapshot");
             return;
         }
         snapshotTarget = tile;
@@ -236,6 +240,8 @@ ApplicationWindow {
     function message(source) {
         if (!source || language === "en")
             return source || "";
+        if (app.t(source) !== source)
+            return app.t(source);
         return source.split(" · ").map(part => {
             const prefix = part.startsWith("HLS: ") ? "HLS: " : "";
             const value = part.slice(prefix.length);
@@ -421,9 +427,11 @@ ApplicationWindow {
         historyToken = 0;
         if (e.error) {
             if (e.type === "alarm")
-                toast(app.message(e.error));
-            else
+                toast(e.error, true, "Alerts");
+            else {
                 historyError = e.error;
+                notify(e.error, true, "Alerts");
+            }
             return ;
         }
         if (e.type === "alarm") {
@@ -665,7 +673,7 @@ ApplicationWindow {
             "done": true,
             "percent": e.status === "Saved" ? 100 : d.percent
         });
-        toast(e.status === "Saved" ? "MP4 saved" : d.name + " · " + app.t(e.status));
+        toast(e.error || (e.status === "Saved" ? "MP4 saved" : e.status), e.status === "Failed", "Export", d.name);
         runNext();
         if (closingAfterCancel && !exporting)
             Qt.quit();
@@ -689,8 +697,39 @@ ApplicationWindow {
         return calendarLocale.toString(new Date(t), "ddd, d MMM yyyy");
     }
 
-    function toast(s) {
-        notice = s;
+    // All transient messages and inline failures go through one history. Only
+    // the local UI gets the camera name, never the persistent journal.
+    property var notifications: []
+    property string notificationPath: ""
+    property bool unread: false
+    property bool readingNotifications: false
+    property bool noticeError: false
+
+    function remember(row) {
+        const rows = notifications.slice();
+        const previous = rows.findIndex(r => r.text === row.text && r.area === row.area &&
+            (r.camera || "") === (row.camera || "") && r.error === row.error &&
+            Math.abs(Date.parse(row.at) - Date.parse(r.at)) < 60000);
+        row.count = previous < 0 ? 1 : rows.splice(previous, 1)[0].count + 1;
+        rows.unshift(row);
+        notifications = rows.slice(0, 200);
+    }
+
+    function notify(text, error = false, area = "", camera = "", persist = true) {
+        if (!text)
+            return;
+        const at = new Date().toISOString();
+        remember({at, text, error, area, camera});
+        if (!readingNotifications)
+            unread = true;
+        if (persist)
+            send({op: "notification", at, text, error, area});
+    }
+
+    function toast(text, error = false, area = "", camera = "") {
+        notify(text, error, area, camera);
+        notice = camera && text === "Camera GUID copied" ? app.t("Copied GUID for %1").arg(camera) : text;
+        noticeError = error;
         dismiss.restart();
     }
 
@@ -829,8 +868,10 @@ ApplicationWindow {
             if (!ok) {
                 if (primary) {
                     pendingSteps = 0;
-                    toast(app.message(e.error || "No adjacent frame available"));
+                    toast(e.error || "No adjacent frame available", true, "Playback", tile.modelData.name);
                 } else {
+                    if (e.error)
+                        notify(e.error, true, "Playback", tile.modelData.name);
                     tile.blankReplay(e.error || "No adjacent frame available");
                 }
                 return;
@@ -1081,7 +1122,7 @@ ApplicationWindow {
             snapshotTarget?.snapshotFeedback(saved);
             snapshotTarget = null;
             snapshotBusy = false;
-            toast(saved ? "Snapshot saved" : "Cannot save snapshot. Check the folder in Settings.");
+            toast(saved ? "Snapshot saved" : "Cannot save snapshot. Check the folder in Settings.", !saved, "Snapshot");
         }
         function onEventReady(data) {
             let e = JSON.parse(data);
@@ -1104,6 +1145,17 @@ ApplicationWindow {
                 parallelRequests = e.general.parallel;
                 softwareOnly = e.softwareOnly;
                 break;
+            case "notificationHistory":
+                notificationPath = e.path;
+                for (const row of e.rows)
+                    remember(row);
+                break;
+            case "recentError":
+                notify("Could not update recent recorders.", true, "Login");
+                break;
+            case "notificationLogError":
+                notify("Could not save the notification log.", true, "", "", false);
+                break;
             case "modelList":
                 modelStore.catalog = e.catalog;
                 modelStore.installed = e.installed;
@@ -1123,9 +1175,11 @@ ApplicationWindow {
                 break;
             case "settingsError":
                 if (connected)
-                    toast("Settings applied, but could not be saved.");
-                else
+                    toast("Settings applied, but could not be saved.", true, "Settings");
+                else {
                     failure = "Settings applied, but could not be saved.";
+                    notify(failure, true, "Settings");
+                }
                 break;
             case "recent":
                 setRecents(e.rows, e.forgot);
@@ -1140,6 +1194,8 @@ ApplicationWindow {
                 busy = false;
                 cameras = e.cams;
                 emptyLocal = e.emptyLocal;
+                if (emptyLocal)
+                    notify("Check the local camera list and reconnect.", true, "Login");
                 sessionToken = ++serial;
                 timelineUnavailable = false;
                 retryTimelineAt = 0;
@@ -1157,6 +1213,7 @@ ApplicationWindow {
             case "failed":
                 busy = false;
                 failure = e.error;
+                notify(e.error, true, "Login");
                 break;
             case "health":
                 updateHealth(e);
@@ -1232,8 +1289,11 @@ ApplicationWindow {
                         // Back off after transient errors on a supported NAS.
                         timelineUnavailable = e.incomplete && !currentCoverage?.ranges;
                         retryTimelineAt = e.incomplete ? Date.now() + 60000 : 0;
-                    } else
+                    } else {
+                        if (e.incomplete && !scanIncomplete)
+                            notify("Some data unavailable", true, "Playback");
                         scanIncomplete = e.incomplete;
+                    }
                 }
 
                 break;
@@ -1319,7 +1379,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Escape"
-        enabled: solo >= 0 && !feedMenu.visible && !gridSettings.visible
+        enabled: solo >= 0 && !feedMenu.visible && !gridSettings.visible && !readingNotifications
         onActivated: fullscreen(solo)
     }
 
@@ -1369,6 +1429,7 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     Brand {}
                     Item { Layout.fillWidth: true }
+                    NotificationBell { id: loginBell; enabled: !busy }
                     Action {
                         id: loginSettingsButton
                         text: app.t("Settings")
@@ -1712,6 +1773,8 @@ ApplicationWindow {
                     onClicked: fullscreen(active)
                 }
 
+                NotificationBell { id: gridBell }
+
                 Action {
                     id: gridSettingsButton
                     text: app.t("Settings")
@@ -1729,6 +1792,7 @@ ApplicationWindow {
                         send({
                             "op": "logout"
                         });
+                        notifications = notifications.map(r => Object.assign({}, r, {camera: ""}));
                         downloads = [];
                         drawer = "";
                         notice = "";
@@ -1859,7 +1923,7 @@ ApplicationWindow {
                                     copyField.text = modelData.id;
                                     copyField.selectAll();
                                     copyField.copy();
-                                    toast(app.t("Copied GUID for %1").arg(modelData.name));
+                                    toast("Camera GUID copied", false, "", modelData.name);
                                 } else if (dragging >= 0)
                                     dropCamera();
                                 else if (selected && m.x > width - 36)
@@ -1997,6 +2061,7 @@ ApplicationWindow {
                     required property int index
                     required property var modelData
                     property int slot: order.indexOf(index)
+                    readonly property real controlsLeft: captureButton.x - (solo === index ? 42 : 0)
                     readonly property real expanded: wall.expandingIndex === index ? wall.expansion : 0
                     readonly property bool backgroundFeed: solo >= 0 && solo !== index
                     property bool watching: connected && order.includes(index) && (!backgroundFeed || app.keepStreams || wall.expansion < 1)
@@ -2171,6 +2236,8 @@ ApplicationWindow {
                     }
 
                     function streamEvent(e) {
+                        if (e.error && !e.gap && !["No recording", "End of recording", "No recording at this time"].includes(e.error))
+                            app.notify(e.error, true, "Playback", modelData.name);
                         if (!liveSession && (e.error || e.gap)) {
                             if (!e.gap)
                                 backend.freeze(token);
@@ -2423,7 +2490,7 @@ ApplicationWindow {
                     Rectangle {
                         x: 12
                         y: 12
-                        width: Math.max(0, Math.min(titleRow.implicitWidth + 20, captureButton.x - 18))
+                        width: Math.max(0, Math.min(titleRow.implicitWidth + 20, tile.controlsLeft - 18))
                         height: 28
                         radius: 6
                         color: light ? "#eaffffff" : "#c7101721"
@@ -3677,21 +3744,33 @@ ApplicationWindow {
 
         }
 
+        NotificationBell {
+            id: soloBell
+            visible: solo >= 0 && wall.expansion === 1
+            z: 4
+            x: visible ? (tiles.itemAt(solo)?.controlsLeft || 0) : 0
+            y: 10
+            implicitHeight: 29
+        }
+
         Rectangle {
-            visible: !!notice
+            visible: !!notice && !app.readingNotifications
             z: 3
             anchors.horizontalCenter: parent.horizontalCenter
             y: peek.visible ? peek.y - height - 8 : app.height - 225
-            width: message.implicitWidth + 28
-            height: 40
+            width: Math.min(scene.width - 48, message.implicitWidth + 28)
+            height: Math.max(40, message.contentHeight + 20)
             radius: 8
             color: line
+            border.color: noticeError ? app.danger : "transparent"
 
             Txt {
                 id: message
 
                 anchors.centerIn: parent
-                text: app.t(notice)
+                width: parent.width - 28
+                wrapMode: Text.Wrap
+                text: app.message(notice)
             }
 
         }
@@ -4590,6 +4669,166 @@ ApplicationWindow {
             anchors.fill: parent
             visible: settingsPopup.libraryOpen
             onBack: settingsPopup.libraryOpen = false
+        }
+    }
+
+    component NotificationBell: Action {
+        id: bell
+        property alias popup: historyPopup
+        implicitWidth: 36
+        leftPadding: 0
+        rightPadding: 0
+        primary: historyPopup.visible
+        Accessible.name: app.t("Notifications")
+        Accessible.description: app.unread ? app.t("New notifications") : ""
+        ToolTip.visible: hovered && !historyPopup.visible
+        ToolTip.delay: 450
+        ToolTip.text: Accessible.name
+        onClicked: historyPopup.visible ? historyPopup.close() : historyPopup.open()
+        onVisibleChanged: if (!visible && historyPopup.visible) historyPopup.close()
+
+        contentItem: Item {
+            Canvas {
+                anchors.centerIn: parent
+                width: 22
+                height: 22
+                property color stroke: bell.primary ? app.accentContrast : app.ink
+                onStrokeChanged: requestPaint()
+                onPaint: {
+                    const c = getContext("2d");
+                    c.reset();
+                    c.strokeStyle = stroke;
+                    c.lineWidth = 1.7;
+                    c.lineJoin = "round";
+                    c.lineCap = "round";
+                    c.beginPath();
+                    c.moveTo(11, 2);
+                    c.lineTo(11, 3.5);
+                    c.moveTo(3.5, 16);
+                    c.bezierCurveTo(7, 12, 3, 3.5, 11, 3.5);
+                    c.bezierCurveTo(19, 3.5, 15, 12, 18.5, 16);
+                    c.closePath();
+                    c.moveTo(9, 18.5);
+                    c.quadraticCurveTo(11, 21, 13, 18.5);
+                    c.stroke();
+                }
+            }
+            Rectangle {
+                visible: app.unread
+                anchors.right: parent.right
+                anchors.rightMargin: 2
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.verticalCenterOffset: -8
+                width: 11
+                height: 11
+                radius: 6
+                color: "#ff485e"
+                border.width: 1.5
+                border.color: app.panel
+            }
+        }
+
+        Popup {
+            id: historyPopup
+            x: bell.width - width
+            y: bell.height + 7
+            width: app.connected ? 410 : 386
+            height: app.connected ? Math.min(app.height - 80, 490) : 400
+            margins: 10
+            padding: 14
+            focus: true
+            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+            onAboutToShow: {
+                app.readingNotifications = true;
+                app.unread = false;
+                app.notice = "";
+                logRows.positionViewAtBeginning();
+            }
+            onClosed: app.readingNotifications = false
+            background: Rectangle {
+                color: app.panel
+                border.color: app.line
+                radius: 13
+            }
+            contentItem: ColumnLayout {
+                spacing: 10
+                RowLayout {
+                    Layout.fillWidth: true
+                    Txt {
+                        Layout.fillWidth: true
+                        text: app.t("Notifications")
+                        font.pixelSize: 18
+                        font.weight: Font.DemiBold
+                    }
+                    Action {
+                        visible: !!app.notificationPath
+                        text: app.t("Log folder")
+                        implicitHeight: 30
+                        onClicked: backend.showFolder(app.notificationPath)
+                    }
+                    Action {
+                        text: "×"
+                        Accessible.name: app.t("Close")
+                        flatStyle: true
+                        onClicked: historyPopup.close()
+                    }
+                }
+                ListView {
+                    id: logRows
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    spacing: 6
+                    model: historyPopup.visible ? app.notifications : []
+                    ScrollBar.vertical: ScrollBar {}
+                    Caption {
+                        anchors.centerIn: parent
+                        visible: !logRows.count
+                        text: app.t("No notifications yet")
+                    }
+                    delegate: Rectangle {
+                        required property var modelData
+                        readonly property color tint: modelData.error ? app.danger : app.accentInk
+                        width: logRows.width - 9
+                        height: details.implicitHeight + 20
+                        radius: 9
+                        color: app.surface
+                        ColumnLayout {
+                            id: details
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 10
+                            spacing: 5
+                            RowLayout {
+                                Rectangle { width: 7; height: 7; radius: 4; color: tint }
+                                Caption {
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                    color: tint
+                                    text: [app.t(modelData.error ? "Error" : "Info"), app.t(modelData.area),
+                                           modelData.camera].filter(Boolean).join("  ·  ")
+                                }
+                                Caption {
+                                    text: (modelData.count > 1 ? "×" + modelData.count + "   " : "") +
+                                          Qt.formatDateTime(new Date(modelData.at), "yyyy-MM-dd  HH:mm:ss")
+                                }
+                            }
+                            TextEdit {
+                                Layout.fillWidth: true
+                                text: app.message(modelData.text)
+                                readOnly: true
+                                selectByMouse: true
+                                wrapMode: TextEdit.Wrap
+                                color: app.ink
+                                selectionColor: app.scheme.text
+                                selectedTextColor: "white"
+                                font.pixelSize: 14
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 

@@ -8,6 +8,7 @@
 
 # Local recorder settings, diagnostics and exported footage
 qvrplay.log*
+notifications.log*
 qvrplay-cameras.json
 recorders.json
 qvr-events.json

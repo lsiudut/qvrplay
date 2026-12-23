@@ -9,6 +9,7 @@ mod events;
 mod media;
 mod models;
 mod mux;
+mod notifications;
 use qvrplay_core as qvr;
 mod recent;
 mod settings;
@@ -66,6 +67,10 @@ extern "C" fn request(s: *const c_char) {
     let Ok(m) = serde_json::from_slice::<Value>(unsafe { CStr::from_ptr(s) }.to_bytes()) else {
         return;
     };
+    if m["op"] == "notification" {
+        notifications::record(m);
+        return;
+    }
     let mut state = STATE.lock().unwrap();
     let token = m["token"].as_i64().unwrap_or_default();
     match m["op"].as_str().unwrap_or("") {
@@ -125,7 +130,10 @@ extern "C" fn request(s: *const c_char) {
                         if let Some(dir) = recent::directory() {
                             match recent::update(&dir, &host, Some((&user, limit))) {
                                 Ok(rows) => emit(json!({"type":"recent","rows":rows})),
-                                Err(_) => trace!("Could not save recent recorders"),
+                                Err(_) => {
+                                    trace!("Could not save recent recorders");
+                                    emit(json!({"type":"recentError"}));
+                                }
                             }
                         }
                         emit(json!({"type":"connected","cams":cams,"emptyLocal":empty_local}));
@@ -363,10 +371,20 @@ fn main() {
         source
     };
     let qml = CString::new(source).unwrap();
-    let settings = recent::window_directory()
+    let directory = recent::window_directory();
+    let journal = directory
+        .as_deref()
+        .map(|dir| notifications::start(dir, polish));
+    if journal.is_none() && !*demo::ENABLED && std::env::var_os("QVRPLAY_PROBE").is_none() {
+        emit(json!({"type":"notificationLogError"}));
+    }
+    let settings = directory
         .and_then(|dir| CString::new(dir.join("window.ini").as_os_str().as_encoded_bytes()).ok())
         .unwrap_or_default();
     let status = unsafe { run_ui(qml.as_ptr(), settings.as_ptr()) };
+    if let Some(worker) = journal {
+        notifications::stop(worker);
+    }
     let job = STATE.lock().unwrap().model_job.take();
     if let Some(job) = job {
         job.shutdown();

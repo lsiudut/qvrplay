@@ -230,12 +230,19 @@
                     tryAccount("rejected");
                 } else {
                     check(!connected && !busy && !!failure && loginWindow.visible, "Invalid login still rejected");
-                    Qt.quit();
+                    check(unread && notifications[0].text === failure, "Login failure recorded");
+                    loginBell.clicked();
+                    check(loginBell.popup.visible && !unread, "History available on login");
+                    Qt.callLater(() => loginBell.popup.contentItem.parent.grabToImage(image => {
+                        check(image.saveToFile(dir + "/login-notifications.png"), "Login history screenshot");
+                        Qt.quit();
+                    }));
                 }
                 stage++;
                 return;
             }
             if (stage === -3) {
+                check(!unread && notifications.some(r => r.text === "Snapshot saved"), "Restored history starts read");
                 loginWindow.showFullScreen();
                 stage++;
                 return;
@@ -448,6 +455,11 @@
             }
             if (stage === 8) {
                 check(solo === 1 && app.visibility === Window.FullScreen, "Expand from maximized grid");
+                check(soloBell.visible && soloBell.x > 0, "Fullscreen notifications");
+                soloBell.clicked();
+                check(soloBell.popup.visible && !unread, "Read in fullscreen");
+                pointerEvents.keyClick(Qt.Key_Escape, Qt.NoModifier, 1);
+                check(!soloBell.popup.visible && solo === 1, "Escape closes history first");
                 const peer = tiles.itemAt(2);
                 check(peer.token === peerToken && peer.watching && !peer.visible && peer.mode.startsWith("Sub"),
                       "Hidden camera stays on its substream");
@@ -689,7 +701,15 @@
                 check(!detector.feeds.length && !detector.job && notice.startsWith("Cannot open the YOLO model"),
                       "Bad model stops detection");
                 check(tiles.itemAt(2).token === zoomToken && tiles.itemAt(2).hasFrame, "Stream uninterrupted");
-                tryAccount("viewer");
+                check(unread && notifications[0].error && notifications[0].text === notice, "Error remains in history");
+                check(notifications.some(r => r.text === "Snapshot saved" && r.count >= 2), "Group repeated notifications");
+                pointerEvents.mouseClick(gridBell, 15, 15, Qt.LeftButton, Qt.NoModifier, 1);
+                check(gridBell.popup.visible && !unread && !notice, "Opening notifications clears unread dot");
+                Qt.callLater(() => gridBell.popup.contentItem.parent.grabToImage(image => {
+                    check(image.saveToFile(dir + "/notifications.png"), "Notification history screenshot");
+                    gridBell.popup.close();
+                    tryAccount("viewer");
+                }));
             }
             stage++;
         }

@@ -84,6 +84,17 @@ The camera list shows connection status independently of recording and playback.
 
 **Unstable** appears after four recoveries in a rolling hour. The player checks recent surveillance logs at login and about once a minute when permitted. On busy recorders it reads at most three pages of 500 events per check. It also tracks observed camera recoveries and retries live streams that drop during viewing. To avoid counting the same outage twice, it uses the highest count from these sources. Without log access, brief interruptions between polls can go undetected. Intentional view changes and failed retries do not count as recoveries.
 
+## Notifications
+
+Open the bell on the login screen, camera grid or fullscreen view to read recent messages. A red dot marks new messages and clears when you open the list. You can select and copy text from a row. Matching messages within a minute share a row with a repeat count. Recorder events remain in **Alerts**.
+
+**Log folder** opens the directory containing `notifications.log`. QVR Play saves app messages and errors automatically, one JSON record per line with a UTC timestamp. The viewer shows local time and restores the last 200 records as read on startup. It keeps one previous file, `notifications.log.1`, when the log reaches 512 KiB. Demo mode keeps its history in memory.
+
+- Linux uses `$XDG_STATE_HOME/qvrplay`, normally `~/.local/state/qvrplay`.
+- Windows uses `%LOCALAPPDATA%\qvrplay`.
+
+Camera names appear only during the session. The log stores recognized app messages and status codes, replacing unrecognized details with a privacy notice. Review logs before sharing them.
+
 ## Viewer accounts and diagnostics
 
 You can sign in without camera discovery or surveillance log permissions. If the management camera list is unavailable or empty, QVR Play tries the recorder’s Streaming Output channel list with the same account. If neither list provides cameras, open **Alerts** to read any events your account can access. These entries have no thumbnails or playback controls.
@@ -104,7 +115,7 @@ If you have viewing rights but neither list shows your cameras, put a private `q
 
 Keep this file private. It contains channel identifiers and labels. Do not put credentials in it. The player reads the local list before discovery for a matching login. It does not read other clients’ files.
 
-Run `target/release/qvrplay --debug` from the project directory to append diagnostics to `qvrplay.log`. Use `tail -f qvrplay.log` while reproducing a problem. Logging is off by default. This trace excludes credentials, session IDs, URLs, camera names and video images. Qt and FFmpeg can independently write to the terminal.
+Run `target/release/qvrplay --debug` from the project directory to append diagnostics to `qvrplay.log`. Use `tail -f qvrplay.log` while reproducing a problem. This detailed trace is off by default. This trace excludes credentials, session IDs, URLs, camera names and video images. Qt and FFmpeg can independently write to the terminal.
 
 Follow one `ThreadId` to see the request status, numeric QVR code and first decoded frame. For direct live streams and binary replay, the first six packets include the four-character type (`fourcc`), additional header length (`extra`) and declared packet size (`size`) in bytes. An unknown packet also logs the preceding packet’s type and lengths. This helps identify a framing error before the decoder receives video.
 
