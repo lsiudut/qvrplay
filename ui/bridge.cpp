@@ -4,6 +4,7 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QHash>
+#include <QIcon>
 #include <QMutex>
 #include <QPainter>
 #include <QPointer>
@@ -360,12 +361,41 @@ signals:
   void snapshotSaved(bool saved);
   void eventReady(QString data);
 };
+// Match qvrplay.svg even when launched without an installed icon theme
+// entry or the Qt SVG plugin (for example, from a portable build).
+static QIcon applicationIcon() {
+  QIcon icon;
+  for (int size : {16, 24, 32, 48, 64, 128, 256}) {
+    QPixmap pixmap(size, size);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setWindow(0, 0, 120, 120);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(0x56, 0xe0, 0xc3));
+    painter.drawRoundedRect(QRectF(0, 0, 120, 120), 32, 32);
+    for (int y : {28, 64}) {
+      for (int x : {28, 64}) {
+        painter.setBrush(x == 64 && y == 64 ? QColor(0x00, 0x6f, 0x60)
+                                            : QColor(0x10, 0x1e, 0x29));
+        painter.drawRoundedRect(QRectF(x, y, 28, 28), 6, 6);
+      }
+    }
+    painter.end();
+    icon.addPixmap(pixmap);
+  }
+  return icon;
+}
+
 extern "C" int run_ui(const char *qml, const char *windowSettings) {
   int argc = 1;
   char name[] = "qvrplay";
   char *argv[] = {name, nullptr};
   QGuiApplication app(argc, argv);
-  app.setApplicationName("QVR Play");
+  app.setApplicationName("qvrplay");
+  app.setApplicationDisplayName("QVR Play");
+  app.setDesktopFileName("qvrplay");
+  app.setWindowIcon(applicationIcon());
   qmlRegisterType<SoftwareVideo>("QvrPlay", 1, 0, "SoftwareVideo");
   Bridge bridge(QString::fromUtf8(windowSettings));
   QQmlApplicationEngine engine;
