@@ -239,7 +239,7 @@ pub fn run(q: &Qvr, msg: &Value, history: &History, cancel: &AtomicBool) -> Resu
         let mut complete = false;
         for _ in 0..MAX_PACKETS {
             ensure!(!cancel.load(Ordering::Relaxed), "Cancelled");
-            let Some(frame) = archive.next()? else {
+            let Some(frame) = archive.next_frame()? else {
                 complete = true;
                 break;
             };

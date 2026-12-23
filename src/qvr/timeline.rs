@@ -86,7 +86,7 @@ impl Qvr {
         cancel: &AtomicBool,
     ) -> Result<Vec<Interval>> {
         ensure!(
-            !*crate::demo::ENABLED && self.preview_delay().is_zero(),
+            FIXTURE.get().is_none() && self.preview_delay().is_zero(),
             "Timeline unavailable"
         );
         let started = std::time::Instant::now();

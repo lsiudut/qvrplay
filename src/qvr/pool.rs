@@ -1,5 +1,4 @@
 // One pool per recorder connection. No I/O while the mutex is held.
-use super::trace;
 use anyhow::{Result, bail};
 use std::sync::{
     Condvar, Mutex,

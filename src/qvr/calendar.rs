@@ -66,7 +66,7 @@ impl Qvr {
                 }
                 // A QPlay probe takes several HTTP calls. Space out new sessions
                 // even when an empty interval returns immediately.
-                if probed && !*crate::demo::ENABLED {
+                if probed && FIXTURE.get().is_none() {
                     std::thread::sleep(Duration::from_millis(450));
                 }
                 ensure!(
@@ -76,7 +76,7 @@ impl Qvr {
                 probed = true;
                 let frame = self
                     .background_archive(id, begin, end, cancel)
-                    .and_then(|mut archive| archive.next());
+                    .and_then(|mut archive| archive.next_frame());
                 match frame {
                     Ok(frame) => {
                         failures = 0;

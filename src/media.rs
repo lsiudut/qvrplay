@@ -49,7 +49,9 @@ pub fn preview_recording(
     let mut bytes = 0;
     for preroll in 0..160 {
         ensure!(!cancel.load(Ordering::Relaxed), "Cancelled");
-        let Some(f) = archive.next()? else { break };
+        let Some(f) = archive.next_frame()? else {
+            break;
+        };
         bytes += f.bytes.len();
         ensure!(
             f.stamp.abs_diff(at) <= 10000 && bytes <= 12 << 20,
@@ -295,7 +297,7 @@ pub fn watch(
         // newer than the last one shown from the buffer or preceding session.
         let d = decoder(&mut c);
         let mut count = 0;
-        while let Some(crate::qvr::Frame { stamp, bytes, hevc }) = a.next()? {
+        while let Some(crate::qvr::Frame { stamp, bytes, hevc }) = a.next_frame()? {
             if c.cancel.load(Ordering::Relaxed) {
                 return Ok(());
             }

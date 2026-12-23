@@ -35,7 +35,7 @@ fn frames(
                 let until = (from + 120_000).min(end);
                 let mut stream = q.archive(&id, from, until, &cancel)?;
                 let previous = last;
-                while let Some(frame) = stream.next()? {
+                while let Some(frame) = stream.next_frame()? {
                     if cancel.load(Ordering::Relaxed) {
                         return Ok(());
                     }

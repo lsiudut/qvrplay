@@ -1,4 +1,29 @@
-use crate::diagnostics::trace;
+//! QVR Pro transport, recording metadata and compressed video packets.
+//! Decoding and display belong to the client.
+use std::sync::OnceLock;
+
+type Fixture = fn(RequestBuilder) -> Result<Response>;
+type Logger = fn(std::fmt::Arguments<'_>);
+static FIXTURE: OnceLock<Fixture> = OnceLock::new();
+static LOGGER: OnceLock<Logger> = OnceLock::new();
+
+/// Install the offline transport before starting the desktop demo.
+pub fn install_fixture(send: Fixture) {
+    FIXTURE.set(send).expect("fixture already installed");
+}
+
+pub fn set_logger(write: Logger) {
+    let _ = LOGGER.set(write);
+}
+
+macro_rules! trace {
+    ($($arg:tt)*) => {
+        if let Some(write) = $crate::LOGGER.get() {
+            write(format_args!($($arg)*))
+        }
+    }
+}
+
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::{
@@ -39,7 +64,7 @@ pub struct Qvr {
     sid: String,
     insecure: bool,
 }
-pub(crate) fn address(host: &str) -> Result<Url> {
+pub fn address(host: &str) -> Result<Url> {
     ensure!(
         !host.is_empty()
             && !host.contains(['@', '/', '?', '#', '\\'])
@@ -51,8 +76,8 @@ pub(crate) fn address(host: &str) -> Result<Url> {
 fn send(op: &'static str, r: RequestBuilder) -> Result<Response> {
     trace!("{op} request");
     let started = std::time::Instant::now();
-    let res = if *crate::demo::ENABLED {
-        crate::demo::response(r)?
+    let res = if let Some(fixture) = FIXTURE.get() {
+        fixture(r)?
     } else {
         r.send()
             .map_err(|e| {
@@ -525,7 +550,7 @@ struct PlaybackSession<'a> {
     token: String,
 }
 impl Archive<'_> {
-    pub fn next(&mut self) -> Result<Option<Frame>> {
+    pub fn next_frame(&mut self) -> Result<Option<Frame>> {
         loop {
             match self.data.fill_buf()?.first() {
                 None | Some(0) => return Ok(None),

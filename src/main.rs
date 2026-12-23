@@ -9,7 +9,7 @@ mod events;
 mod media;
 mod models;
 mod mux;
-mod qvr;
+use qvrplay_core as qvr;
 mod recent;
 mod settings;
 use media::Cancel;
@@ -238,7 +238,14 @@ extern "C" fn request(s: *const c_char) {
                 let result = match kind {
                     "health" => q.health(&m, &cancel),
                     "thumbnail" => q
-                        .thumbnail(token as i32, &m, &cancel)
+                        .thumbnail(
+                            &m,
+                            &cancel,
+                            |jpg| media::preview_jpeg(token as i32, jpg),
+                            |at, archive| {
+                                media::preview_recording(token as i32, at, archive, &cancel)
+                            },
+                        )
                         .map(|_| json!({"ready":true})),
                     "alarm" => q.alarm(&m),
                     _ => q.alerts(&m),
@@ -298,6 +305,10 @@ fn main() {
         return;
     }
     diagnostics::init();
+    qvr::set_logger(diagnostics::write);
+    if *demo::ENABLED {
+        qvr::install_fixture(demo::response);
+    }
     let general = settings::General::startup();
     let polish: Value =
         serde_json::from_str(include_str!("../ui/pl.json")).expect("Polish catalog");

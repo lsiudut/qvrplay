@@ -787,7 +787,6 @@ name = "qvrplay"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
  "cc",
  "command-group",
  "futures-util",
@@ -795,12 +794,26 @@ dependencies = [
  "httparse",
  "ort",
  "pkg-config",
+ "qvrplay-core",
  "reqwest",
  "ring",
  "rustls",
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "qvrplay-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "futures-util",
+ "http",
+ "reqwest",
+ "serde_json",
  "tokio",
  "tokio-tungstenite",
 ]

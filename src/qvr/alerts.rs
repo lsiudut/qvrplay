@@ -64,7 +64,18 @@ impl Qvr {
         let begin = m["begin"].as_i64().context("Missing day")?;
         let end = m["end"].as_i64().context("Missing end")?;
         let offset = m["offset"].as_i64().unwrap_or_default();
-        self.log_page(&self.channels, begin, end, offset, 50, None)
+        let channels = match m["id"].as_str() {
+            Some(id) => {
+                let camera = self
+                    .channels
+                    .iter()
+                    .find(|c| *c == id)
+                    .context("Unknown camera")?;
+                std::slice::from_ref(camera)
+            }
+            None => &self.channels,
+        };
+        self.log_page(channels, begin, end, offset, 50, None)
     }
 
     fn log_page(
@@ -200,7 +211,7 @@ impl Qvr {
             self.pool.requests(Priority::Background, None),
         )?;
         let entry = archive
-            .next()?
+            .next_frame()?
             .filter(|f| f.stamp >= start - 10000 && f.stamp <= end)
             .map(|f| {
                 json!({"id":id,"event":true,"detail":"Alarm recording","start":f.stamp,
@@ -228,14 +239,20 @@ impl Qvr {
         self.pool.preview_delay()
     }
 
-    pub fn thumbnail(&self, token: i32, m: &Value, cancel: &AtomicBool) -> Result<()> {
+    pub fn thumbnail(
+        &self,
+        m: &Value,
+        cancel: &AtomicBool,
+        jpeg: impl FnOnce(&[u8]) -> bool,
+        recording: impl FnOnce(i64, Archive<'_>) -> Result<()>,
+    ) -> Result<()> {
         ensure!(self.preview_delay().is_zero(), "Recorder busy");
         let id = m["id"].as_str().context("Missing camera")?;
         let t = m["stamp"].as_i64().context("Missing timestamp")?;
         ensure!(self.channels.iter().any(|c| c == id), "Unknown camera");
-        if !*crate::demo::ENABLED && !self.snapshot_denied.load(Ordering::Relaxed) {
+        if FIXTURE.get().is_none() && !self.snapshot_denied.load(Ordering::Relaxed) {
             if let Ok(jpg) = self.snapshot(id, t, cancel)
-                && crate::media::preview_jpeg(token, &jpg)
+                && jpeg(&jpg)
             {
                 return Ok(());
             }
@@ -244,12 +261,7 @@ impl Qvr {
             // Some recorders return a JSON error even on HTTP 200.
             self.snapshot_denied.store(true, Ordering::Relaxed);
         }
-        crate::media::preview_recording(
-            token,
-            t,
-            self.background_archive(id, t, t + 3000, cancel)?,
-            cancel,
-        )
+        recording(t, self.background_archive(id, t, t + 3000, cancel)?)
     }
 }
 
