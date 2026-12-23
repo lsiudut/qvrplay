@@ -1,0 +1,38 @@
+# QVR Play for Android
+
+Experimental single-camera viewer for ARM64 phones running Android 10 or later. Kotlin and Jetpack Compose handle the interface. The same Rust library as the desktop viewer handles QVR login, discovery, events and compressed packets. Android MediaCodec decodes H.264 and HEVC to a video surface. Device codec support determines the maximum resolution.
+
+## Try it
+
+Install the debug APK on a test phone with `adb install -r android/build/outputs/apk/debug/qvrplay-debug.apk`. Enter a hostname or IP with an optional HTTPS port. Choose a camera, then try these controls.
+
+- Camera previews load when you open the list and refresh every 30 seconds in the foreground. The app fetches at most two thumbnails at a time.
+- Tap an event to start three seconds earlier. Visible rows request thumbnails from the event time. If QVR denies snapshots, the player tries recorded video. **Motion only** hides motion stops and other log entries by default. Switch to **All events** to see unfiltered log messages. Without log permission, the list shows available alarm intervals.
+- Pull down on unzoomed portrait video or tap the camera name to freeze the displayed time. The picker shows other cameras at that same instant. Choose a camera to replay from there, or cancel to return to the original view. If already paused, switching keeps the new camera paused. Missing previews remain selectable. A recent live frame may take a few seconds to appear in recordings.
+- Swipe the video left or up with two fingers for the next camera, or right or down for the previous one. The list wraps and replay keeps the selected time.
+- Pinch the video to zoom, drag to pan, or double-tap to reset. Tap **Full screen** to match the screen orientation to the decoded video. **Exit** or Back restores the previous orientation policy.
+- Tap the timeline to seek. Pinch or pan to change its scale. Tap the date to choose a day and enter local time including seconds. Mint marks recordings and orange marks alarm recordings.
+- **Snap** saves the displayed video surface as a PNG in Pictures/QVR Play. **Save last 30s** remuxes recorded video ending at the displayed time to Movies/QVR Play. Clip boundaries depend on the recorder’s keyframes and recording availability.
+
+The preview uses direct QVR streams. There is no HLS fallback or audio. The live quality switch selects main or substream manually. On recorders without recording intervals, use the date and time picker. Event access depends on recorder permissions. With no visible cameras the Android client currently displays an empty camera list.
+
+## Saved logins
+
+The app keeps up to eight recent recorders. Password storage is opt-in. The app encrypts each password with AES-GCM using an Android Keystore key and binds the ciphertext to the exact host and username. **Forget** removes the entry. Android backup and device transfer exclude these preferences.
+
+Certificate verification is on by default. **Allow untrusted certificate for this recorder** is remembered for that host and username after a successful login, independently of password storage. Existing entries default to verification until you opt in. It permits an impersonator to obtain the password and video. Only enable it on a trusted network. This preview does not pin certificates.
+
+## Build on Linux x86-64
+
+Use JDK 17, Rust 1.98.1 with rustup, and Android SDK command-line tools. Set `ANDROID_HOME` to the SDK directory. To keep it local, use `target/android/sdk` under the repository root. Review and accept the Android SDK licenses when prompted by sdkmanager.
+
+```sh
+rustup toolchain install 1.98.1 --profile minimal --target aarch64-linux-android
+export RUSTUP_TOOLCHAIN=1.98.1
+"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.3.13750724"
+android/build.sh testDebugUnitTest lintDebug assembleDebug
+```
+
+Run from the repository root. The Gradle wrapper downloads the pinned Gradle distribution. The build invokes Cargo with the NDK linker and packages the ARM64 library. The Android crate has its own lockfile and uses `src/qvr` by path. No desktop Qt or FFmpeg build is required.
+
+Android requires the same signing key to install updates in place. Local builds with the project-local SDK default to `target/android/user/debug.keystore`. Cleaning that directory removes the local debug key. Use a separate persistent signing key for distribution. Never commit signing keys.

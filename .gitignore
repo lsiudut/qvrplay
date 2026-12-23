@@ -21,3 +21,11 @@ qvr-events.json
 *.key
 *.p12
 *.pfx
+
+/android/.gradle/
+/android/.kotlin/
+/android/build/
+/android/local.properties
+/android/native/target/
+*.jks
+*.keystore

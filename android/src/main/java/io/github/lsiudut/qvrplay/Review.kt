@@ -1,0 +1,307 @@
+package io.github.lsiudut.qvrplay
+
+import android.graphics.SurfaceTexture
+import android.view.Surface
+import android.view.TextureView
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
+import java.util.concurrent.atomic.AtomicLong
+import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.*
+import org.json.JSONObject
+import java.time.*
+import kotlin.math.*
+
+@Composable
+internal fun Feed(session: Long, cameras: List<JSONObject>, index: Int, foreground: Boolean,
+                  initial: CameraPosition, full: Boolean, portrait: Boolean,
+                  toggle: () -> Unit, videoRatio: (Float) -> Unit,
+                  switch: (Int, CameraPosition) -> Unit, back: () -> Unit) {
+    val camera = cameras[index]
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val id = camera.getString("id")
+    fun command(op: String) = JSONObject().put("op",op).put("session",session).put("id",id)
+    var surface by remember { mutableStateOf<Surface?>(null) }
+    var texture by remember { mutableStateOf<TextureView?>(null) }
+    var aspect by remember { mutableFloatStateOf(16f/9) }
+    var zoom by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    var stamp by remember { mutableLongStateOf(if (initial.stamp == 0L) System.currentTimeMillis() else initial.stamp) }
+    var start by remember { mutableLongStateOf(initial.stamp) }
+    var attempt by remember { mutableIntStateOf(0) }
+    // The label refreshes at 5 Hz. Switch using the last presented frame instead.
+    val frame = remember { AtomicLong(stamp) }
+    var picker by remember { mutableStateOf<CameraPosition?>(null) }
+    var freezeFirst by remember { mutableStateOf(initial.paused) }
+    var paused by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf("Connecting…") }
+    var sub by remember { mutableStateOf(false) }
+    var calendar by remember { mutableStateOf(false) }
+    var month by remember { mutableStateOf(YearMonth.now()) }
+    var days by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var events by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var page by remember { mutableIntStateOf(0) }
+    var nextPage by remember { mutableIntStateOf(0) }
+    var more by remember { mutableStateOf(false) }
+    var denied by remember { mutableStateOf(false) }
+    var intervalsMissing by remember { mutableStateOf(false) }
+    var export by remember { mutableStateOf<Job?>(null) }
+    val day = dateAt(stamp)
+    val ranges = days.find { it.optLong("day") == day.millis() }?.optJSONArray("ranges")?.rows().orEmpty()
+    var motion by remember { mutableStateOf(true) }
+    val previews = remember { android.util.LruCache<Long,android.graphics.Bitmap>(64) }
+    val alarms = remember(denied, ranges, events, motion) {
+        when {
+            denied -> ranges.filter { it.optBoolean("event") }
+            motion -> events.filter { it.optBoolean("motion") }
+            else -> events
+        }
+    }
+    fun toast(message: String) = Toast.makeText(context,message,Toast.LENGTH_SHORT).show()
+    fun position(forPicker: Boolean) = cameraPosition(start == 0L, paused || freezeFirst, frame.get(), forPicker)
+    fun openPicker() {
+        if (cameras.size < 2) return
+        val at = position(forPicker = true)
+        stamp = at.stamp
+        picker = at
+    }
+    fun seek(t: Long) {
+        freezeFirst = false
+        start = t
+        stamp = if (t == 0L) System.currentTimeMillis() else t
+        frame.set(stamp)
+        paused = false
+        attempt++
+        calendar = false
+    }
+
+    val holdingReplay = picker != null
+    LaunchedEffect(surface,attempt,foreground,paused,sub,holdingReplay) {
+        val output = surface ?: return@LaunchedEffect
+        if (!foreground || paused || holdingReplay) return@LaunchedEffect
+        var position = if (start == 0L) 0L else stamp
+        var retries = 0
+        while (isActive) {
+            status = "Connecting…"
+            val body = command("play").put("start",position).put("sub",sub)
+                .put("end",min(System.currentTimeMillis(),position+3600000))
+            try {
+                play(body, output) { t, ratio ->
+                    frame.set(t)
+                    if (status.isNotEmpty() || abs(t - stamp) >= 200) stamp = t
+                    aspect = ratio
+                    videoRatio(ratio)
+                    status = ""
+                    retries = 0
+                    if (freezeFirst) {
+                        freezeFirst = false
+                        paused = true
+                        // Stop the decoder before another queued frame can render.
+                        this@LaunchedEffect.cancel()
+                    }
+                }
+                if (position != 0L && stamp >= body.getLong("end")-1000 && stamp < System.currentTimeMillis()-2000) {
+                    position = stamp + 1
+                    continue
+                }
+                status = "End of recording"
+                break
+            } catch (e: TimeoutCancellationException) {
+                status = "Decoder timed out"
+                break
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                status = e.message ?: "Could not decode stream"
+                // A just-frozen live frame may not be indexed by QVR yet.
+                // Retry the same instant, never substitute a current live feed.
+                val recent = position != 0L && System.currentTimeMillis() - position in 0L..10000L
+                if (recent && retries < 2) {
+                    status = "Waiting for recording…"
+                    delay(1500L * ++retries)
+                    continue
+                }
+                if (position != 0L || ++retries > 3) break
+                delay(1500L * retries)
+            }
+        }
+    }
+
+    LaunchedEffect(day, calendar) { if (!calendar) month = YearMonth.from(day) }
+    LaunchedEffect(month, foreground) {
+        if (!foreground) return@LaunchedEffect
+        days = emptyList()
+        while (isActive) {
+            val result = runCatching { withContext(Dispatchers.IO) {
+                request(command("calendar").put("days",dates(month))).getJSONArray("days").rows()
+            } }
+            ensureActive()
+            intervalsMissing = result.isFailure
+            if (result.isSuccess) days = result.getOrThrow()
+            if (month != YearMonth.now() || intervalsMissing) break
+            delay(60000)
+        }
+    }
+    LaunchedEffect(day) { page = 0; events = emptyList(); more = false }
+    LaunchedEffect(day,page,foreground) {
+        if (!foreground) return@LaunchedEffect
+        while (isActive) {
+            val result = runCatching { withContext(Dispatchers.IO) {
+                request(command("alerts").put("begin",day.millis()).put("offset",page)
+                    .put("end",min(day.plusDays(1).millis()-1,System.currentTimeMillis())))
+            } }
+            ensureActive()
+            denied = result.isFailure
+            if (denied) break
+            val data = result.getOrThrow()
+            val rows = data.getJSONArray("entries").rows()
+            events = if (page == 0) rows else (events + rows).distinctBy { it.optString("key") }
+            nextPage = data.optInt("next")
+            more = data.optBoolean("more") && nextPage > page
+            if (day != LocalDate.now() || page != 0) break
+            delay(20000)
+        }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        if (!full) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = back) { Text("‹  Back") }
+            TextButton(onClick = ::openPicker, enabled = cameras.size > 1, modifier = Modifier.weight(1f)) {
+                Text(camera.getString("name"), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, fill = false))
+                if (cameras.size > 1) Text("  ▾")
+            }
+            if (start == 0L && camera.optInt("streams",2) >= 2)
+                TextButton(onClick = { sub = !sub }) { Text(if (sub) "Sub" else "Main") }
+        }
+        BoxWithConstraints((if (full) Modifier.weight(1f) else Modifier.fillMaxHeight(.32f))
+            .fillMaxWidth().background(Color.Black).clipToBounds(),contentAlignment = Alignment.Center) {
+            val width = min(maxWidth.value,maxHeight.value * aspect).dp
+            val height = width / aspect
+            AndroidView(modifier = Modifier.size(width,height).graphicsLayer {
+                scaleX = zoom; scaleY = zoom; translationX = offset.x; translationY = offset.y
+            },factory = { ctx ->
+                TextureView(ctx).apply {
+                    texture = this
+                    surfaceTextureListener = object: TextureView.SurfaceTextureListener {
+                        override fun onSurfaceTextureAvailable(t: SurfaceTexture,w:Int,h:Int) { surface = Surface(t) }
+                        override fun onSurfaceTextureDestroyed(t: SurfaceTexture): Boolean {
+                            surface?.release()
+                            surface = null
+                            return true
+                        }
+                        override fun onSurfaceTextureUpdated(t: SurfaceTexture) {}
+                        override fun onSurfaceTextureSizeChanged(t: SurfaceTexture,w:Int,h:Int) {}
+                    }
+                }
+            }, update = { it.keepScreenOn = foreground && !paused })
+            Box(Modifier.fillMaxSize().pointerInput(width,height,portrait) {
+                videoGestures(change = { step ->
+                    if (cameras.size > 1) switch((index + step + cameras.size) % cameras.size, position(forPicker = false))
+                }, pullDown = { distance, threshold ->
+                    if (portrait && opensPicker(distance.x, distance.y, threshold, zoom)) openPicker()
+                }) { focus,pan,scale ->
+                    val next = (zoom * scale).coerceIn(1f,8f)
+                    val shift = focus - Offset(size.width/2f,size.height/2f)
+                    val p = (offset-shift)*(next/zoom) + shift + pan
+                    val dx = (next-1)*width.toPx()/2
+                    val dy = (next-1)*height.toPx()/2
+                    offset = Offset(p.x.coerceIn(-dx,dx),p.y.coerceIn(-dy,dy))
+                    zoom = next
+                }
+            }.pointerInput(Unit) { detectTapGestures(onDoubleTap = {
+                zoom = if (zoom == 1f) 2f else 1f; offset = Offset.Zero
+            }) })
+            if (!paused && status.isNotEmpty())
+                Box(Modifier.fillMaxSize().background(Color.Black),contentAlignment = Alignment.Center) {
+                    Text(status,Modifier.padding(24.dp),color = Muted)
+                }
+            Text(if (full) camera.getString("name") + "   " + time(stamp) else time(stamp), Modifier.align(Alignment.TopStart).background(Color.Black.copy(.55f)).padding(6.dp))
+            TextButton(modifier = Modifier.align(Alignment.BottomEnd).background(Color.Black.copy(.55f)),
+                onClick = toggle) { Text(if (full) "Exit" else "Full screen") }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+            TextButton(onClick = { seek(0) }) { Text(if (start == 0L && !paused) "● Live" else "Live") }
+            TextButton(onClick = { seek(stamp-10000) }) { Text("−10") }
+            TextButton(onClick = {
+                if (paused) seek(frame.get()) else { stamp = frame.get(); paused = true }
+            }) { Text(if (paused) "Play" else "Pause") }
+            TextButton(onClick = { seek(min(stamp+10000,System.currentTimeMillis())) }) { Text("+10") }
+            TextButton(enabled = status.isEmpty(), onClick = {
+                val bitmap = texture?.bitmap ?: return@TextButton toast("No frame")
+                scope.launch {
+                    val ok = runCatching { withContext(Dispatchers.IO) { saveMedia(context,bitmap) } }.isSuccess
+                    toast(if (ok) "Saved to Pictures/QVR Play" else "Snapshot failed")
+                }
+            }) { Text("Snap") }
+        }
+        if (!full) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp),verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { calendar = true }) { Text("$day   " + time(stamp) + "  ▾") }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = {
+                    if (export != null) { export?.cancel(); return@TextButton }
+                    val end = stamp
+                    val clip = command("play").put("start",end-30000).put("end",end)
+                    export = scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) { saveMedia(context,clip = clip,active = { isActive }) }
+                            toast("Saved to Movies/QVR Play")
+                        } catch (_: CancellationException) { }
+                        catch (_: Exception) { toast("Clip unavailable") }
+                        finally { export = null }
+                    }
+                }) { Text(if (export == null) "Save last 30s" else "Cancel clip") }
+            }
+            Timeline(day,stamp,ranges,alarms,::seek)
+            LazyColumn(Modifier.weight(1f).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                item {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Events",Modifier.weight(1f).padding(vertical = 8.dp),style = MaterialTheme.typography.titleMedium)
+                        if (!denied) FilterChip(selected = motion, onClick = { motion = !motion },
+                            label = { Text(if (motion) "Motion only" else "All events") })
+                    }
+                    if (intervalsMissing) Text("Recording intervals unavailable",color = Muted)
+                    if (denied) Text("Logs unavailable. Showing recorded alarms.",color = Muted)
+                    if (alarms.isEmpty()) Text(if (more) "No matching events on this page" else "No matching events", color = Muted)
+                }
+                items(alarms.size) { i ->
+                    val event = alarms[i]
+                    val t = event.getLong("start")
+                    Surface(onClick = { seek(t-3000) }, shape = MaterialTheme.shapes.medium,color = Panel) {
+                        Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            EventImage(session, id, t, foreground && picker == null, previews)
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text(time(t), color = Alarm)
+                                Text(event.optString("detail","Alarm recording"),maxLines = 3)
+                            }
+                        }
+                    }
+                }
+                if (more && !denied) item { TextButton(onClick = { page = nextPage }) { Text("Older events") } }
+            }
+        }
+    }
+    picker?.let { at ->
+        CameraPicker(session, cameras, index, at, foreground, dismiss = { picker = null }) { next ->
+            switch(next, at)
+        }
+    }
+    if (calendar) TimeDialog(stamp,month,{ month = it },days,{ calendar = false },::seek)
+}
