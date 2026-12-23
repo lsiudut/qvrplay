@@ -649,7 +649,13 @@
             }
             if (stage === 31) {
                 check(gridSettings.opened && findControl(gridSettings, "YOLO").checked, "Detection tab");
-                clickControl(gridSettings, "Get models…");
+                clickControl(gridSettings, "About");
+                check(app.buildVersion.length > 0 && findControl(gridSettings, "Copy build info").visible, "About displays build information");
+                gridSettings.contentItem.parent.grabToImage(image => {
+                    check(image.saveToFile(dir + "/about.png"), "About screenshot");
+                    clickControl(gridSettings, "YOLO");
+                    clickControl(gridSettings, "Get models…");
+                });
             }
             if (stage === 32) {
                 check(gridSettings.libraryOpen && modelStore.catalog.length === 15, "Built-in model library");

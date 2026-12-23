@@ -25,7 +25,7 @@ pub fn init() {
             eprintln!("Writing diagnostics to qvrplay.log");
             write(format_args!(
                 "start version={} fixture={} software={}",
-                env!("CARGO_PKG_VERSION"),
+                env!("QVRPLAY_VERSION"),
                 *crate::demo::ENABLED,
                 std::env::var_os("QVRPLAY_SOFTWARE").is_some()
             ));

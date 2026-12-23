@@ -297,6 +297,10 @@ unsafe extern "C" {
     fn run_ui(qml: *const c_char, window_settings: *const c_char) -> i32;
 }
 fn main() {
+    if matches!(std::env::args().nth(1).as_deref(), Some("--version" | "-V")) {
+        println!("QVR Play {}", env!("QVRPLAY_VERSION"));
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--events") {
         if let Err(e) = events::serve() {
             eprintln!("{e:#}");
@@ -313,7 +317,7 @@ fn main() {
     let polish: Value =
         serde_json::from_str(include_str!("../ui/pl.json")).expect("Polish catalog");
     emit(
-        json!({"type":"settings","general":general,"translations":{"pl":polish},"softwareOnly":std::env::var_os("QVRPLAY_SOFTWARE").is_some()}),
+        json!({"type":"settings","version":env!("QVRPLAY_VERSION"),"general":general,"translations":{"pl":polish},"softwareOnly":std::env::var_os("QVRPLAY_SOFTWARE").is_some()}),
     );
     if let Some(dir) = recent::directory()
         && let Ok(rows) = recent::load(&dir)

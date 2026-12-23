@@ -1,3 +1,4 @@
+#include <QClipboard>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
@@ -15,12 +16,17 @@
 #include <QQuickWindow>
 #include <QScreen>
 #include <QSettings>
+#include <QSysInfo>
 #include <QTemporaryFile>
 #include <QThreadPool>
 #include <QTimer>
 #include <QVideoFrame>
 #include <QVideoSink>
 #include <QWindow>
+
+extern "C" {
+#include <libavutil/avutil.h>
+}
 
 extern "C" void request(const char *);
 extern "C" int64_t video_bitrate(int, int64_t);
@@ -151,6 +157,15 @@ public:
       maximized = settings.value("maximized", false).toBool();
     }
     connect(qApp, &QCoreApplication::aboutToQuit, this, &Bridge::saveGrid);
+  }
+
+  Q_INVOKABLE QString buildDetails() const {
+    return QStringLiteral("%1 · %2\nQt %3\nFFmpeg %4")
+        .arg(QSysInfo::kernelType(), QSysInfo::currentCpuArchitecture(),
+             QString::fromLatin1(qVersion()), QString::fromLatin1(av_version_info()));
+  }
+  Q_INVOKABLE void copyText(const QString &text) {
+    QGuiApplication::clipboard()->setText(text);
   }
 
   Q_INVOKABLE void showGrid(QWindow *window, QWindow *login) {

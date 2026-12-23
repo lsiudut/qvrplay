@@ -1,4 +1,6 @@
 {
+    "About": "O aplikacji",
+    "Copy build info": "Kopiuj dane wersji",
     "Model library": "Biblioteka modeli",
     "Get models…": "Pobierz modele…",
     "Apply the model, then right-click a feed and choose Enable YOLO.": "Zastosuj model, kliknij obraz prawym przyciskiem myszy i wybierz „Włącz YOLO”.",

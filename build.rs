@@ -28,7 +28,38 @@ fn windows(build: &mut cc::Build) {
     }
 }
 
+fn version() {
+    println!("cargo:rerun-if-env-changed=QVRPLAY_VERSION");
+    if let Ok(value) = env::var("QVRPLAY_VERSION") {
+        assert!(
+            !value.is_empty()
+                && value
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b".+-".contains(&c))
+        );
+        println!("cargo:rustc-env=QVRPLAY_VERSION={value}");
+    } else if std::path::Path::new(".git").exists() {
+        println!("cargo:rerun-if-changed=tools/version.py");
+        let output = Command::new("python3")
+            .args(["tools/version.py", "--cargo"])
+            .output()
+            .expect("Install Python 3 to resolve the Git version");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        print!("{}", String::from_utf8(output.stdout).unwrap());
+    } else {
+        println!(
+            "cargo:rustc-env=QVRPLAY_VERSION={}-dev.0+unknown",
+            env!("CARGO_PKG_VERSION")
+        );
+    }
+}
+
 fn main() {
+    version();
     println!("cargo:rerun-if-changed=ui/bridge.cpp");
     println!("cargo:rerun-if-changed=ui/decoder.cpp");
     println!("cargo:rerun-if-changed=ui/mux.cpp");

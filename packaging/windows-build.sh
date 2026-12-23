@@ -27,6 +27,8 @@ if [ ! -f "$dir/ffmpeg/.complete" ] || [ "$project/packaging/windows-ffmpeg.sh" 
         touch "$QVRPLAY_FFMPEG_DIR/.complete"
     )
 fi
+QVRPLAY_VERSION=$(python3 tools/version.py)
+export QVRPLAY_VERSION
 cargo build --release --locked --target "$target"
 mkdir -p "$QVRPLAY_NOTICES"
 cp "$dir/ffmpeg-9.1/COPYING.LGPLv2.1" "$QVRPLAY_NOTICES/"
@@ -34,6 +36,6 @@ cp "$QVRPLAY_QT_DIR"/sbom/qt{base,declarative,multimedia}-6.12.1.spdx.json "$QVR
 cp /usr/share/licenses/qt6-base/{GPL-3.0-only,LGPL-3.0-only}.txt "$QVRPLAY_NOTICES/"
 cp /usr/share/licenses/gcc/RUNTIME.LIBRARY.EXCEPTION "$QVRPLAY_NOTICES/"
 cp "${QVRPLAY_MINGW_LICENSE_DIR:-/usr/share/licenses/mingw-w64-winpthreads}"/COPYING*.txt "$QVRPLAY_NOTICES/"
-out="$dir/qvrplay-win64-$(date -u +%Y%m%d-%H%M%S)"
+out="$dir/QVRPlay-$QVRPLAY_VERSION-win64"
 python3 packaging/windows.py "$CARGO_TARGET_DIR/$target/release/qvrplay.exe" "$out"
 echo "Created $out.zip"

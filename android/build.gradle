@@ -4,6 +4,11 @@ plugins {
     id 'org.jetbrains.kotlin.plugin.compose' version '2.1.21'
 }
 
+def versionInfo = new groovy.json.JsonSlurper().parseText(providers.exec {
+    workingDir rootDir.parentFile
+    commandLine 'python3', 'tools/version.py', '--json'
+}.standardOutput.asText.get())
+
 android {
     namespace 'io.github.lsiudut.qvrplay'
     compileSdk 35
@@ -13,14 +18,17 @@ android {
         minSdk 29
         ndk { abiFilters "arm64-v8a" }
         targetSdk 35
-        versionCode 3
-        versionName '0.1.2'
+        versionCode versionInfo.android_code
+        versionName versionInfo.version
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
-    buildFeatures { compose true }
+    buildFeatures {
+        compose true
+        buildConfig true
+    }
     sourceSets.main.jniLibs.srcDir 'build/rust'
 }
 

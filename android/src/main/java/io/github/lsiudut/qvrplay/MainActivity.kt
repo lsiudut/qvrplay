@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -83,13 +84,30 @@ private fun Login(connected: (JSONObject) -> Unit) {
     var allow by remember(host, user, recent) { mutableStateOf(recent?.allow == true) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
+    var about by remember { mutableStateOf(false) }
+    if (about) {
+        AlertDialog(
+            onDismissRequest = { about = false },
+            title = { Text("About QVR Play") },
+            text = {
+                SelectionContainer {
+                    Text("QVR Play ${BuildConfig.VERSION_NAME}\nBuild ${BuildConfig.VERSION_CODE}\n" +
+                        "Android ${android.os.Build.VERSION.RELEASE} · ARM64")
+                }
+            },
+            confirmButton = { TextButton(onClick = { about = false }) { Text("Close") } }
+        )
+    }
     val scope = rememberCoroutineScope()
     val field = Modifier.fillMaxWidth()
     LazyColumn(Modifier.fillMaxSize().imePadding().padding(horizontal = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Spacer(Modifier.height(32.dp))
-            Text("QVR Play", style = MaterialTheme.typography.headlineLarge, color = Mint)
+            Row(field, verticalAlignment = Alignment.CenterVertically) {
+                Text("QVR Play", Modifier.weight(1f), style = MaterialTheme.typography.headlineLarge, color = Mint)
+                TextButton(onClick = { about = true }) { Text("About") }
+            }
             Text("Connect to your recorder", color = Muted)
         }
         item { OutlinedTextField(host, { host = it; password = "" }, field, enabled = !busy,

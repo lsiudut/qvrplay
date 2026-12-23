@@ -24,7 +24,7 @@ Certificate verification is on by default. **Allow untrusted certificate for thi
 
 ## Build on Linux x86-64
 
-Use JDK 17, Rust 1.98.1 with rustup, and Android SDK command-line tools. Set `ANDROID_HOME` to the SDK directory. To keep it local, use `target/android/sdk` under the repository root. Review and accept the Android SDK licenses when prompted by sdkmanager.
+Use Git, Python 3, JDK 17, Rust 1.98.1 with rustup, and Android SDK command-line tools. Set `ANDROID_HOME` to the SDK directory. To keep it local, use `target/android/sdk` under the repository root. Review and accept the Android SDK licenses when prompted by sdkmanager.
 
 ```sh
 rustup toolchain install 1.98.1 --profile minimal --target aarch64-linux-android

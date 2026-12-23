@@ -13,6 +13,8 @@ The tile label shows **D3D11VA** when FFmpeg delivers hardware-decoded frames an
 
 Recent recorders, General settings and window geometry live in `%LOCALAPPDATA%\qvrplay` in `recorders.json`, `settings.json` and `window.ini`. Passwords are never saved. Keep local camera lists and logs private.
 
+Use **Settings → About** to see the version and copy build details. Cross-building from a Git checkout requires Python 3.
+
 ## Try it in Wine
 
 From the extracted folder containing `qvrplay.exe`, run the offline demo first.

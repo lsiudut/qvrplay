@@ -8,6 +8,7 @@ import QvrPlay 1.0
 ApplicationWindow {
     id: app
 
+    property string buildVersion: ""
     property bool keepStreams: false
     property bool animations: true
     property bool showTimestamp: true
@@ -1088,6 +1089,7 @@ ApplicationWindow {
             let e = JSON.parse(data);
             switch (e.type) {
             case "settings":
+                buildVersion = e.version;
                 snapshotDir = e.general.snapshot_dir;
                 yoloModel = e.general.yolo_model;
                 yoloClasses = e.general.yolo_classes;
@@ -4137,6 +4139,7 @@ ApplicationWindow {
                 SettingsTab { text: app.t("General") }
                 SettingsTab { text: app.t("Appearance") }
                 SettingsTab { text: "YOLO" }
+                SettingsTab { text: app.t("About") }
             }
 
             ColumnLayout {
@@ -4537,6 +4540,42 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     text: app.t("Requires ONNX Runtime 1.20+ and a .onnx model such as YOLO11n. Detection runs locally on the CPU. Hardware video decoding stays enabled if available.")
+                }
+                Item { Layout.fillHeight: true }
+            }
+
+            ColumnLayout {
+                visible: settingsTabs.currentIndex === 3
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                spacing: 12
+                Item { Layout.fillHeight: true }
+                Brand { Layout.alignment: Qt.AlignHCenter }
+                Txt {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    text: app.buildVersion
+                    color: app.accentInk
+                    wrapMode: Text.WrapAnywhere
+                }
+                Caption {
+                    id: buildDetailsText
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    text: backend.buildDetails()
+                    wrapMode: Text.WrapAnywhere
+                    lineHeight: 1.4
+                }
+                RowLayout {
+                    Layout.alignment: Qt.AlignHCenter
+                    Action {
+                        text: app.t("Copy build info")
+                        onClicked: backend.copyText("QVR Play " + app.buildVersion + "\n" + buildDetailsText.text)
+                    }
+                    Action {
+                        text: "GitHub"
+                        onClicked: Qt.openUrlExternally("https://github.com/lsiudut/qvrplay")
+                    }
                 }
                 Item { Layout.fillHeight: true }
             }

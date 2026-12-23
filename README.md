@@ -35,7 +35,7 @@ Save a snapshot or the last 30 seconds to the gallery. The app remembers recent 
 
 ## Linux
 
-Build with Rust and Cargo, a C++17 compiler, pkg-config, Qt 6.8+ Quick and Multimedia, and FFmpeg development libraries (libavcodec, libavformat, libavutil and libswscale).
+Build with Git, Python 3, Rust and Cargo, a C++17 compiler, pkg-config, Qt 6.8+ Quick and Multimedia, and FFmpeg development libraries (libavcodec, libavformat, libavutil and libswscale).
 
 ```sh
 cargo build --release --locked
@@ -49,6 +49,8 @@ Linux automatically selects [VA-API or VDPAU](docs/guide.md#video-performance) w
 ## Windows preview
 
 The experimental Windows 10 and 11 x64 build is portable and unsigned. It supports D3D11VA hardware decoding. Extract the entire ZIP and run `Demo.cmd` to try it offline. See the [Windows guide](docs/windows.md) for setup and cross-building from Linux.
+
+Find the build version in **Settings → About**, on the Android login screen under **About**, or with `qvrplay --version`. See [versioning and release tags](docs/versioning.md).
 
 ## License
 
