@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -15,6 +16,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import org.json.JSONArray
 import org.json.JSONObject
@@ -26,6 +32,31 @@ fun LocalDate.millis() = atStartOfDay(ZoneId.systemDefault()).toInstant().toEpoc
 fun dateAt(stamp: Long) = Instant.ofEpochMilli(stamp).atZone(ZoneId.systemDefault()).toLocalDate()
 private val clock = DateTimeFormatter.ofPattern("HH:mm:ss")
 fun time(stamp: Long) = clock.format(Instant.ofEpochMilli(stamp).atZone(ZoneId.systemDefault()))
+
+private fun clockText(input: String): String =
+    if (input.length <= 6 && input.all { it in '0'..'9' }) input.chunked(2).joinToString(":")
+    else input
+
+internal fun parseClock(input: String): LocalTime? =
+    runCatching { LocalTime.parse(clockText(input.trim())) }.getOrNull()
+
+// Keep separators out of the editable digits so Backspace always deletes a digit.
+internal val clockDisplay = VisualTransformation { input ->
+    val display = clockText(input.text)
+    if (display == input.text) TransformedText(input, OffsetMapping.Identity)
+    else TransformedText(AnnotatedString(display), object : OffsetMapping {
+        override fun originalToTransformed(offset: Int) = when {
+            offset <= 2 -> offset
+            offset <= 4 -> offset + 1
+            else -> offset + 2
+        }
+        override fun transformedToOriginal(offset: Int) = when {
+            offset <= 2 -> offset
+            offset <= 5 -> offset - 1
+            else -> offset - 2
+        }
+    })
+}
 
 fun dates(month: YearMonth): JSONArray {
     val result = JSONArray()
@@ -42,11 +73,11 @@ fun dates(month: YearMonth): JSONArray {
 fun TimeDialog(stamp: Long, month: YearMonth, browse: (YearMonth) -> Unit,
                days: List<JSONObject>, close: () -> Unit, seek: (Long) -> Unit) {
     var chosen by remember { mutableStateOf(dateAt(stamp)) }
-    var value by remember { mutableStateOf(time(stamp)) }
+    var value by remember { mutableStateOf(time(stamp).replace(":", "")) }
     val start = month.atDay(1)
     val today = LocalDate.now()
-    val target = runCatching { chosen.atTime(LocalTime.parse(value))
-        .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli() }.getOrNull()
+    val target = parseClock(value)?.let { chosen.atTime(it)
+        .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli() }
     AlertDialog(onDismissRequest = close, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -82,6 +113,8 @@ fun TimeDialog(stamp: Long, month: YearMonth, browse: (YearMonth) -> Unit,
             Text("Recording", color = Mint)
             Text("Alarm recording", color = Alarm)
             OutlinedTextField(value, { value = it }, singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                visualTransformation = clockDisplay,
                 label = { Text("$chosen   ·   HH:mm:ss") })
         }
     },confirmButton = {
