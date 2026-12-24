@@ -27,8 +27,8 @@ internal fun CameraPicker(
     session: Long, cameras: List<JSONObject>, current: Int, at: CameraPosition,
     foreground: Boolean, dismiss: () -> Unit, select: (Int) -> Unit
 ) {
-    // Scope the cache to this one frozen instant. A live image would be
-    // misleading when there is no footage for the selected time.
+    // Use the same source for previews and the destination stream.
+    val live = at.stamp == 0L
     val cache = remember(at) { LruCache<String, Bitmap>(48) }
     val others = remember(cameras, current) { cameras.indices.filter { it != current } }
     val height = LocalWindowInfo.current.containerSize.height
@@ -40,7 +40,7 @@ internal fun CameraPicker(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Switch camera", style = MaterialTheme.typography.titleLarge)
-                    Text("Paused  ·  " + dateAt(at.stamp) + "  " + time(at.stamp),
+                    Text(if (live) "● Live" else "Paused  ·  " + dateAt(at.stamp) + "  " + time(at.stamp),
                         color = Mint, style = MaterialTheme.typography.labelLarge)
                 }
                 TextButton(onClick = dismiss) { Text("Cancel") }
@@ -60,7 +60,7 @@ internal fun CameraPicker(
                     LaunchedEffect(foreground, id) {
                         if (!foreground || loaded) return@LaunchedEffect
                         delay(180)
-                        image = preview(session, id, at.stamp)
+                        image = preview(session, id, at.stamp, sub = live && cam.optInt("streams", 1) > 1)
                         image?.let { cache.put(id, it) }
                         loaded = true
                     }

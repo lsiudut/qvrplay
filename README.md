@@ -21,7 +21,7 @@ Drag cameras into the grid, double-click for fullscreen and scroll to zoom. Seek
 
 Install the signed ARM64 APK from [Releases](https://github.com/lsiudut/qvrplay/releases) on **Android 10 or later**. Watch one camera at a time. Tap a motion event to replay it, pinch to zoom, or use the calendar to jump to a precise time.
 
-**Follow a car across cameras.** In portrait mode, swipe down on the video to pause. Every camera preview shows the same instant. Tap another view to keep watching from that point.
+**Follow a car across cameras.** During replay in portrait mode, swipe down on the video to pause. Every camera preview shows the same instant. Tap another view to continue from that point. In live view, switching cameras keeps you live.
 
 ![Android replay of a red car moving from North gate to Loading bay at 14:32:16 and East exit at 14:32:19. Each swipe pauses the video while the viewer picks the next camera.](docs/android-tracking.webp)
 

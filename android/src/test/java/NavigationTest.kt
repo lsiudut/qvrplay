@@ -13,19 +13,16 @@ class NavigationTest {
         assertEquals(false, opensPicker(0f, 30f, 60f, 1f))
     }
 
-    @Test fun pickerCapturesLiveFrameWhileQuickSwitchStaysLive() {
+    @Test fun switchingFromLiveDoesNotRequireARecording() {
         val frame = 1735012345678L
-        assertEquals(CameraPosition(frame), cameraPosition(true, false, frame, picker = true))
-        assertEquals(CameraPosition(), cameraPosition(true, false, frame, picker = false))
+        assertEquals(CameraPosition(), cameraPosition(true, false, frame))
+        assertEquals(CameraPosition(frame, true), cameraPosition(true, true, frame))
     }
 
     @Test fun switchingKeepsReplayTimeAndPauseState() {
         val frame = 1735012345678L
-        for (picker in listOf(true, false)) {
-            assertEquals(CameraPosition(frame), cameraPosition(false, false, frame, picker))
-            assertEquals(CameraPosition(frame, true), cameraPosition(false, true, frame, picker))
-            assertEquals(CameraPosition(frame, true), cameraPosition(true, true, frame, picker))
-        }
+        assertEquals(CameraPosition(frame), cameraPosition(false, false, frame))
+        assertEquals(CameraPosition(frame, true), cameraPosition(false, true, frame))
     }
 
     @Test fun smallAndDiagonalMovementsDoNotChangeCamera() {

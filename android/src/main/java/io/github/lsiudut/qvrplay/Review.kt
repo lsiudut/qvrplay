@@ -74,12 +74,12 @@ internal fun Feed(session: Long, cameras: List<JSONObject>, index: Int, foregrou
         }
     }
     fun toast(message: String) = Toast.makeText(context,message,Toast.LENGTH_SHORT).show()
-    fun position(forPicker: Boolean) = cameraPosition(start == 0L, paused || freezeFirst, frame.get(), forPicker)
+    fun position(at: Long = frame.get()) = cameraPosition(start == 0L, paused || freezeFirst, at)
     fun openPicker() {
         if (cameras.size < 2) return
-        val at = position(forPicker = true)
-        stamp = at.stamp
-        picker = at
+        // Keep the displayed clock on the last frame. Zero only means live to QVR.
+        stamp = frame.get()
+        picker = position(stamp)
     }
     fun seek(t: Long) {
         freezeFirst = false
@@ -212,7 +212,7 @@ internal fun Feed(session: Long, cameras: List<JSONObject>, index: Int, foregrou
             }, update = { it.keepScreenOn = foreground && !paused })
             Box(Modifier.fillMaxSize().pointerInput(width,height,portrait) {
                 videoGestures(change = { step ->
-                    if (cameras.size > 1) switch((index + step + cameras.size) % cameras.size, position(forPicker = false))
+                    if (cameras.size > 1) switch((index + step + cameras.size) % cameras.size, position())
                 }, pullDown = { distance, threshold ->
                     if (portrait && opensPicker(distance.x, distance.y, threshold, zoom)) openPicker()
                 }) { focus,pan,scale ->

@@ -22,8 +22,8 @@ internal fun cameraStep(x: Float, y: Float, threshold: Float): Int {
 // Zero is the live stream. A paused live frame is a recording position.
 internal data class CameraPosition(val stamp: Long = 0, val paused: Boolean = false)
 
-internal fun cameraPosition(live: Boolean, paused: Boolean, frame: Long, picker: Boolean): CameraPosition =
-    if (live && !paused && !picker) CameraPosition() else CameraPosition(frame, paused)
+internal fun cameraPosition(live: Boolean, paused: Boolean, frame: Long): CameraPosition =
+    if (live && !paused) CameraPosition() else CameraPosition(frame, paused)
 
 internal fun opensPicker(x: Float, y: Float, threshold: Float, zoom: Float): Boolean =
     zoom == 1f && y >= threshold && abs(x) < y * .6f
