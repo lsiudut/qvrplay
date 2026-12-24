@@ -1450,9 +1450,8 @@ ApplicationWindow {
                     Brand {}
                     Item { Layout.fillWidth: true }
                     NotificationBell { id: loginBell; enabled: !busy }
-                    Action {
+                    SettingsButton {
                         id: loginSettingsButton
-                        text: app.t("Settings")
                         enabled: !busy
                         onClicked: loginSettings.open()
                     }
@@ -1769,43 +1768,114 @@ ApplicationWindow {
                 spacing: 12
 
                 Caption {
-                    height: 34
+                    height: 36
                     visible: app.width >= 1210
                     text: app.t("%1 viewing    /    %2 cameras").arg(order.length).arg(cameras.length)
                 }
 
-                Action {
+                HeaderButton {
+                    id: alertsButton
                     text: app.t("Alerts") + (alertRows.length ? "  " + alertRows.length + (historyMore ? "+" : "") : "")
                     enabled: !emptyLocal
                     primary: drawer === "Alerts"
                     onClicked: drawer = primary ? "" : "Alerts"
+                    readonly property bool ringing: tiles.count > 0 && order.some(i => tiles.itemAt(i)?.alert)
+                    iconColor: primary ? app.accentContrast : ringing ? app.alarm : app.ink
+                    drawIcon: c => {
+                        c.moveTo(5, 17);
+                        c.lineTo(5, 13);
+                        c.arc(12, 13, 7, Math.PI, 2 * Math.PI);
+                        c.lineTo(19, 17);
+                        c.moveTo(3, 21);
+                        c.lineTo(3, 17);
+                        c.lineTo(21, 17);
+                        c.lineTo(21, 21);
+                        c.closePath();
+                        c.moveTo(9, 13);
+                        c.quadraticCurveTo(9, 11, 11, 10);
+                        c.moveTo(12, 1);
+                        c.lineTo(12, 3);
+                        c.moveTo(3, 4);
+                        c.lineTo(5, 6);
+                        c.moveTo(21, 4);
+                        c.lineTo(19, 6);
+                    }
+                    SequentialAnimation {
+                        running: alertsButton.visible && alertsButton.ringing && app.animations
+                        loops: Animation.Infinite
+                        onStopped: alertsButton.contentItem.opacity = 1
+                        NumberAnimation { target: alertsButton.contentItem; property: "opacity"; to: 0.35; duration: 360 }
+                        NumberAnimation { target: alertsButton.contentItem; property: "opacity"; to: 1; duration: 360 }
+                    }
                 }
 
-                Action {
-                    text: "↓  " + app.t("Downloads") + (exporting ? "  " + pending.length + " · " + pending[0].percent + "%" : "")
+                HeaderButton {
+                    id: downloadsButton
+                    text: app.t("Downloads") + (exporting ? "  " + pending.length + " · " + pending[0].percent + "%" : "")
                     primary: drawer === "Downloads"
                     onClicked: drawer = primary ? "" : "Downloads"
+                    drawIcon: c => {
+                        c.moveTo(12, 3);
+                        c.lineTo(12, 16);
+                        c.moveTo(6, 10);
+                        c.lineTo(12, 16);
+                        c.lineTo(18, 10);
+                        c.moveTo(4, 20);
+                        c.lineTo(20, 20);
+                    }
+                    Rectangle {
+                        visible: app.exporting
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: 3
+                        x: 5
+                        height: 3
+                        radius: 1.5
+                        width: (parent.width - 10) * (app.pending[0]?.percent || 0) / 100
+                        color: downloadsButton.primary ? app.accentContrast : app.accentInk
+                    }
                 }
 
-                Action {
-                    text: app.t("Full screen")
+                HeaderButton {
+                    id: fullscreenButton
+                    text: app.t("Full screen") + "  (F11)"
                     enabled: active >= 0
                     onClicked: fullscreen(active)
+                    drawIcon: c => {
+                        c.rect(2, 2, 20, 20);
+                        c.translate(12, 12);
+                        for (let i = 0; i < 4; ++i) {
+                            c.moveTo(2, 2);
+                            c.lineTo(6, 6);
+                            c.moveTo(2.5, 6);
+                            c.lineTo(6, 6);
+                            c.lineTo(6, 2.5);
+                            c.rotate(Math.PI / 2);
+                        }
+                    }
                 }
 
                 NotificationBell { id: gridBell }
 
-                Action {
+                SettingsButton {
                     id: gridSettingsButton
-                    text: app.t("Settings")
                     onClicked: gridSettings.open()
                 }
 
-                Action {
+                HeaderButton {
                     id: disconnectButton
                     text: app.t("Disconnect")
                     enabled: !exporting
-                    flatStyle: true
+                    drawIcon: c => {
+                        c.moveTo(10, 3);
+                        c.lineTo(4, 3);
+                        c.lineTo(4, 21);
+                        c.lineTo(10, 21);
+                        c.moveTo(9, 12);
+                        c.lineTo(21, 12);
+                        c.moveTo(16, 7);
+                        c.lineTo(21, 12);
+                        c.lineTo(16, 17);
+                    }
                     onClicked: {
                         order = [];
                         active = -1;
@@ -4719,27 +4789,26 @@ ApplicationWindow {
         }
     }
 
-    component NotificationBell: Action {
-        id: bell
-        property alias popup: historyPopup
+    component HeaderButton: Action {
+        id: button
+        required property var drawIcon
+        property color iconColor: primary ? app.accentContrast : app.ink
         implicitWidth: 36
+        implicitHeight: 36
+        padding: 0
         leftPadding: 0
         rightPadding: 0
-        primary: historyPopup.visible
-        Accessible.name: app.t("Notifications")
-        Accessible.description: app.unread ? app.t("New notifications") : ""
-        ToolTip.visible: hovered && !historyPopup.visible
+        Accessible.name: text
+        ToolTip.visible: hovered && !pressed
         ToolTip.delay: 450
-        ToolTip.text: Accessible.name
-        onClicked: historyPopup.visible ? historyPopup.close() : historyPopup.open()
-        onVisibleChanged: if (!visible && historyPopup.visible) historyPopup.close()
+        ToolTip.text: text
 
         contentItem: Item {
             Canvas {
                 anchors.centerIn: parent
-                width: 22
-                height: 22
-                property color stroke: bell.primary ? app.accentContrast : app.ink
+                width: 24
+                height: 24
+                property color stroke: button.iconColor
                 onStrokeChanged: requestPaint()
                 onPaint: {
                     const c = getContext("2d");
@@ -4749,30 +4818,61 @@ ApplicationWindow {
                     c.lineJoin = "round";
                     c.lineCap = "round";
                     c.beginPath();
-                    c.moveTo(11, 2);
-                    c.lineTo(11, 3.5);
-                    c.moveTo(3.5, 16);
-                    c.bezierCurveTo(7, 12, 3, 3.5, 11, 3.5);
-                    c.bezierCurveTo(19, 3.5, 15, 12, 18.5, 16);
-                    c.closePath();
-                    c.moveTo(9, 18.5);
-                    c.quadraticCurveTo(11, 21, 13, 18.5);
+                    button.drawIcon(c);
                     c.stroke();
                 }
             }
-            Rectangle {
-                visible: app.unread
-                anchors.right: parent.right
-                anchors.rightMargin: 2
-                anchors.verticalCenter: parent.verticalCenter
-                anchors.verticalCenterOffset: -8
-                width: 11
-                height: 11
-                radius: 6
-                color: "#ff485e"
-                border.width: 1.5
-                border.color: app.panel
+        }
+    }
+
+    component SettingsButton: HeaderButton {
+        text: app.t("Settings")
+        drawIcon: c => {
+            c.translate(12, 12);
+            for (let i = 0; i < 8; ++i) {
+                c.lineTo(7.7, -2.2);
+                c.lineTo(10, -1.5);
+                c.lineTo(10, 1.5);
+                c.lineTo(7.7, 2.2);
+                c.rotate(Math.PI / 4);
             }
+            c.closePath();
+            c.moveTo(3.4, 0);
+            c.arc(0, 0, 3.4, 0, 2 * Math.PI);
+        }
+    }
+
+    component NotificationBell: HeaderButton {
+        id: bell
+        property alias popup: historyPopup
+        primary: historyPopup.visible
+        text: app.t("Notifications")
+        Accessible.description: app.unread ? app.t("New notifications") : ""
+        ToolTip.visible: hovered && !historyPopup.visible
+        onClicked: historyPopup.visible ? historyPopup.close() : historyPopup.open()
+        onVisibleChanged: if (!visible && historyPopup.visible) historyPopup.close()
+        drawIcon: c => {
+            c.moveTo(12, 3);
+            c.lineTo(12, 4.5);
+            c.moveTo(4.5, 17);
+            c.bezierCurveTo(8, 13, 4, 4.5, 12, 4.5);
+            c.bezierCurveTo(20, 4.5, 16, 13, 19.5, 17);
+            c.closePath();
+            c.moveTo(10, 19.5);
+            c.quadraticCurveTo(12, 22, 14, 19.5);
+        }
+        Rectangle {
+            visible: app.unread
+            anchors.right: parent.right
+            anchors.rightMargin: 2
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.verticalCenterOffset: -8
+            width: 11
+            height: 11
+            radius: 6
+            color: "#ff485e"
+            border.width: 1.5
+            border.color: app.panel
         }
 
         Popup {

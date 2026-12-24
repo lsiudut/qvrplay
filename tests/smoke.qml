@@ -81,6 +81,15 @@
             pointerEvents.mouseClick(button, button.width / 2, button.height / 2, Qt.LeftButton, Qt.NoModifier, 1);
         }
 
+        function checkHeaderButtons() {
+            for (const button of [loginBell, loginSettingsButton, alertsButton, downloadsButton,
+                                  fullscreenButton, gridBell, gridSettingsButton, disconnectButton]) {
+                check(button.width === 36 && button.height === 36, "Fixed toolbar size: " + button.text);
+                check(button.Accessible.name && button.ToolTip.text === button.Accessible.name,
+                      "Named toolbar icon: " + button.text);
+            }
+        }
+
         function checkHealth() {
             const h = tiles.itemAt(0).health;
             check(cameraList.itemAtIndex(0).health === h && h.stateName === "Connected", "Initial camera status");
@@ -319,6 +328,7 @@
                 });
             }
             if (stage === 0) {
+                checkHeaderButtons();
                 checkHealth();
                 check(app.animations && app.showTimestamp && !app.showBitrate &&
                       tiles.itemAt(0).frameStamp > 0, "Default video overlays");
@@ -328,7 +338,8 @@
                 check(app.visibility === Window.Maximized, "Restore saved maximized grid");
                 check(tiles.itemAt(0).mode.endsWith("CPU"), "Forced CPU");
                 app.showNormal();
-                drawer = "Alerts";
+                alertsButton.clicked();
+                check(drawer === "Alerts", "Beacon opens alerts");
             }
 
             if (stage === 1) {
@@ -381,6 +392,11 @@
                 // A local export can finish before the next UI tick.
                 // Cancel both jobs now and check progress on the saved clip.
                 check(downloads[0].status === "Connecting" && downloads[1].status === "Queued", "Active and queued jobs");
+                checkHeaderButtons();
+                downloadsButton.clicked();
+                check(!drawer, "Download arrow closes transfers");
+                downloadsButton.clicked();
+                check(drawer === "Downloads", "Download arrow opens transfers");
                 cancelDownload(downloads[1]);
                 cancelDownload(downloads[0]);
                 enqueue(cameras[0], dir + "/clip.mp4", Math.floor(now - 5000), Math.floor(now));
@@ -563,6 +579,7 @@
                 });
             }
             if (stage === 20) {
+                checkHeaderButtons();
                 check(tiles.itemAt(1).mode.startsWith("Replay") && app.start > 0, "Replay after settings change");
                 let id = cameras[1].id;
                 checkedDays = [{day: day, id: id, stamp: day, until: nextDay, ranges: [
