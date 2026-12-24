@@ -1420,6 +1420,14 @@ ApplicationWindow {
             anchors.fill: parent
             color: panel
 
+            Caption {
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 8
+                text: app.buildVersion
+                font.pixelSize: 11
+            }
+
             ColumnLayout {
                 anchors.fill: parent
                 anchors.margins: 30

@@ -72,6 +72,15 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun Login(connected: (JSONObject) -> Unit) {
+    Column(Modifier.fillMaxSize().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+        LoginForm(Modifier.weight(1f).fillMaxWidth(), connected)
+        Text(BuildConfig.VERSION_NAME, Modifier.padding(vertical = 8.dp),
+            style = MaterialTheme.typography.labelSmall, color = Muted)
+    }
+}
+
+@Composable
+private fun LoginForm(modifier: Modifier, connected: (JSONObject) -> Unit) {
     val context = LocalContext.current
     val store = remember { Accounts(context) }
     var accounts by remember { mutableStateOf(store.list()) }
@@ -100,7 +109,7 @@ private fun Login(connected: (JSONObject) -> Unit) {
     }
     val scope = rememberCoroutineScope()
     val field = Modifier.fillMaxWidth()
-    LazyColumn(Modifier.fillMaxSize().imePadding().padding(horizontal = 24.dp),
+    LazyColumn(modifier.padding(horizontal = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Spacer(Modifier.height(32.dp))
