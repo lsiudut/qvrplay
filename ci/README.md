@@ -33,7 +33,7 @@ Release signing runs on a separate runner after the Android build. Missing secre
 
 ## Publish a version
 
-Only a newly pushed version tag starts [Publish release](../.github/workflows/release.yml). First merge the workflows and your changes into `main`, push and check the preview builds. Match the root Cargo version and follow the [versioning rules](../docs/versioning.md). For example, on a clean release commit run
+Only a newly pushed version tag starts [Publish release](../.github/workflows/release.yml). First merge the workflows and your changes into `main`, push and check the preview builds. Choose a [newer version tag](../docs/versioning.md). No Cargo version edit is required. For example, on a clean release commit run
 
 ```sh
 git tag -a v0.2.0 -m 'QVR Play 0.2.0'

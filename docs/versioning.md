@@ -1,6 +1,6 @@
 # Build versions
 
-Run `python3 tools/version.py --json` in a checkout to inspect a build. Desktop and Android use this same resolver. The root Cargo package version is the next release target. The shared core and Android JNI crate have independent internal versions.
+Run `python3 tools/version.py --json` in a checkout to inspect a build. Desktop and Android use this same resolver. The Git tag sets the public release version. The root Cargo package version provides a fallback for untagged sources and a minimum release version. The shared core and Android JNI crate have independent internal versions.
 
 | Git state | Display version |
 | --- | --- |
@@ -17,9 +17,9 @@ Only tags of the form `vMAJOR.MINOR.PATCH` and `vMAJOR.MINOR.PATCH-rc.N` on the 
 
 Configure [GitHub releases and Android signing](../ci/README.md#configure-releases-once) before pushing the first version tag.
 
-1. Set the target in the root `Cargo.toml`, refresh `Cargo.lock` with `cargo check`, and commit the change. Set a new target for a minor or major release. After a final tag the resolver automatically previews the next patch until the manifest is updated.
+1. Pick a version newer than the last mainline tag. You can release a patch, minor or major version without editing Cargo files. After a final release the resolver previews the next patch. To preview a higher target before tagging, optionally update the root `Cargo.toml`, run `cargo check` and commit both the manifest and lockfile.
 2. On the clean release commit, create an annotated tag such as `git tag -a v0.2.0 -m "QVR Play 0.2.0"`. For a candidate use `v0.2.0-rc.1`. Make a new commit before tagging the final release.
-3. Run `python3 tools/version.py --check-tag v0.2.0` with the actual tag. An inconsistent tag fails the build. Push the commit and tag when ready.
+3. Run `python3 tools/version.py --check-tag v0.2.0` with the actual tag. A dirty checkout, ambiguous tag, version regression or tag below the manifest minimum fails the check. Push the commit and tag when ready.
 
 Fetch full history and tags in CI. Use `fetch-depth: 0` with GitHub checkout or `GIT_DEPTH: "0"` on GitLab. An incomplete history without a reachable version tag uses distance zero. A source tree without Git metadata builds as `MAJOR.MINOR.PATCH-dev.0+unknown`. For a desktop archive or isolated container, resolve the version in the checkout first and pass it to Cargo in `QVRPLAY_VERSION`.
 

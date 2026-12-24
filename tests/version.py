@@ -65,6 +65,36 @@ class Versions(unittest.TestCase):
             if shutil.which("dpkg"):
                 subprocess.check_call(["dpkg", "--compare-versions", first["deb"], "lt", second["deb"]])
 
+    def test_tag_advances_without_manifest_edits(self):
+        self.init()
+        self.git("tag", "v0.2.0")
+        for version in ("0.2.1", "0.2.2", "0.3.0-rc.1", "0.3.0-rc.2", "0.3.0", "1.0.0"):
+            self.commit()
+            tag = "v" + version
+            self.git("tag", tag)
+            release = self.get("--check-tag", tag)
+            self.assertEqual(release["version"], version)
+            self.assertEqual(self.get("--committed"), release)
+            if version == "0.2.1":
+                self.assertEqual(release["android_code"], 201999)
+                self.assertEqual(release["arch"], version)
+                self.assertEqual(release["deb"], version)
+        self.commit()
+        self.assertTrue(self.get()["version"].startswith("1.0.1-dev.1+"))
+
+    def test_reject_regressions_and_dirty_releases(self):
+        self.init()
+        self.git("tag", "v0.3.0")
+        self.manifest.write_text(self.manifest.read_text() + "\n")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.get("--check-tag", "v0.3.0")
+        self.commit()
+        for tag in ("v0.2.9", "v0.3.0-rc.1"):
+            self.git("tag", tag)
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.get("--check-tag", tag)
+            self.git("tag", "-d", tag)
+
     def test_first_parent_and_validation(self):
         self.init()
         self.git("tag", "v0.2.0")
@@ -78,6 +108,8 @@ class Versions(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             self.get("--check-tag", "v0.2.0")
         self.git("tag", "v0.3.0")
+        self.assertEqual(self.get()["version"], "0.3.0")
+        self.git("tag", "v0.3.1")
         with self.assertRaises(subprocess.CalledProcessError):
             self.get()
 

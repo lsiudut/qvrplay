@@ -19,6 +19,15 @@ def git(*args):
     ).strip()
 
 
+def numbers(base):
+    return tuple(map(int, base.split(".")))
+
+
+def tag_order(tag):
+    base, rc = TAG.fullmatch(tag).groups()
+    return numbers(base), rc is None, int(rc or 0)
+
+
 def history():
     # Keep both lightweight and annotated tags, excluding tags on merged branches.
     tags = {}
@@ -33,6 +42,12 @@ def history():
             names = tags[commit]
             if len(names) != 1:
                 raise ValueError(f"Ambiguous version tags at {commit[:10]}: {names}")
+            # Compare the newest tag with its predecessor, even when the
+            # manifest has stayed unchanged for several releases.
+            previous = next((tags[c] for c in commits[distance + 1:] if c in tags), [])
+            for earlier in previous:
+                if tag_order(names[0]) <= tag_order(earlier):
+                    raise ValueError(f"{names[0]} must be newer than {earlier}")
             # Keep Android builds increasing across RC tags. Only a final
             # release starts a new counter.
             since_final = distance
@@ -63,14 +78,15 @@ def resolve(committed=False):
         if tag is None and git("rev-parse", "--is-shallow-repository") == "true":
             distance = since_final = 0
         if tag:
-            previous, rc = TAG.fullmatch(tag).groups()
-            if distance == 0 and not dirty and previous != base:
-                raise ValueError(f"{tag} does not match Cargo.toml {base}")
-            if tuple(map(int, previous.split("."))) > tuple(map(int, base.split("."))):
-                raise ValueError("Cargo.toml is older than the last release tag")
-            if previous != base:
+            tagged, rc = TAG.fullmatch(tag).groups()
+            if numbers(tagged) < numbers(base):
+                if distance == 0 and not dirty:
+                    raise ValueError(f"{tag} is older than Cargo.toml {base}")
+                # An explicit newer development target supersedes an old RC.
                 rc = None
-            elif not rc and (dirty or distance):
+            else:
+                base = tagged
+            if base == tagged and not rc and (dirty or distance):
                 major, minor, patch = base.split(".")
                 base = f"{major}.{minor}.{int(patch) + 1}"
 
