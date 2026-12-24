@@ -263,7 +263,7 @@ pub fn watch(
     let fps = msg["fps"].as_i64().unwrap_or(25).max(1);
     let mut resume = previous;
     let mut retry_until = None;
-    'replay: while from < end && !c.cancel.load(Ordering::Relaxed) {
+    while from < end && !c.cancel.load(Ordering::Relaxed) {
         // Today's recording grows while we play. Re-evaluate the upper
         // bound for each session, never asking the NAS for future data.
         let until = retry_until.unwrap_or_else(|| (from + 30_000).min(end).min(now()));
@@ -298,10 +298,15 @@ pub fn watch(
         // newer than the last one shown from the buffer or preceding session.
         let d = decoder(&mut c);
         let mut count = 0;
-        while let Some(crate::qvr::Frame { stamp, bytes, hevc }) = a.next_frame()? {
+        let decoded = loop {
             if c.cancel.load(Ordering::Relaxed) {
                 return Ok(());
             }
+            let Some(crate::qvr::Frame { stamp, bytes, hevc }) = a.next_frame()? else {
+                // With frame threading, FFmpeg may first report a corrupt
+                // final packet when we drain delayed frames.
+                break unsafe { frame_packet(d.0, std::ptr::null(), 0, 0, false) };
+            };
             let pts = if stamp.abs_diff(from) < 86_400_000 {
                 stamp
             } else {
@@ -316,31 +321,31 @@ pub fn watch(
             }
             count += 1;
             if !unsafe { frame_packet(d.0, bytes.as_ptr(), bytes.len() as i32, pts, hevc) } {
-                if c.cancel.load(Ordering::Relaxed) {
-                    return Ok(());
-                }
-                ensure!(retry_until.is_none(), "Recording decode failed");
-                // Drop both the decoder and archive before reopening this interval.
-                // Keep the shared clock and let pace() discard overlapping frames.
-                retry_until = Some(until);
-                if let Some(last) = c.skip_through {
-                    from = from.max(last.min(until).saturating_sub(1000));
-                }
-                trace!("replay decode failed job={token}, retrying once");
-                continue 'replay;
+                break false;
             }
             c.history.remember(crate::qvr::Frame {
                 stamp: pts,
                 bytes,
                 hevc,
             });
+        };
+        if !decoded {
+            if c.cancel.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            ensure!(retry_until.is_none(), "Recording decode failed");
+            // Drop both the decoder and archive before reopening this interval.
+            // Keep the shared clock and let pace() discard overlapping frames.
+            retry_until = Some(until);
+            if let Some(last) = c.skip_through {
+                from = from.max(last.min(until).saturating_sub(1000));
+            }
+            trace!("replay decode failed job={token}, retrying once");
+            continue;
         }
         trace!("replay packets={count}");
         if count == 0 {
             break;
-        }
-        unsafe {
-            frame_packet(d.0, std::ptr::null(), 0, 0, false);
         }
         retry_until = None;
         from = until;
