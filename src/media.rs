@@ -262,10 +262,11 @@ pub fn watch(
     let end = msg["end"].as_i64().context("Missing end time")?;
     let fps = msg["fps"].as_i64().unwrap_or(25).max(1);
     let mut resume = previous;
-    while from < end && !c.cancel.load(Ordering::Relaxed) {
+    let mut retry_until = None;
+    'replay: while from < end && !c.cancel.load(Ordering::Relaxed) {
         // Today's recording grows while we play. Re-evaluate the upper
         // bound for each session, never asking the NAS for future data.
-        let until = (from + 30_000).min(end).min(now());
+        let until = retry_until.unwrap_or_else(|| (from + 30_000).min(end).min(now()));
         if until <= from || (from > start && until < end && until - from < 1000) {
             break;
         }
@@ -314,23 +315,25 @@ pub fn watch(
                 );
             }
             count += 1;
-            let frame = c.history.remember(crate::qvr::Frame {
+            if !unsafe { frame_packet(d.0, bytes.as_ptr(), bytes.len() as i32, pts, hevc) } {
+                if c.cancel.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                ensure!(retry_until.is_none(), "Recording decode failed");
+                // Drop both the decoder and archive before reopening this interval.
+                // Keep the shared clock and let pace() discard overlapping frames.
+                retry_until = Some(until);
+                if let Some(last) = c.skip_through {
+                    from = from.max(last.min(until).saturating_sub(1000));
+                }
+                trace!("replay decode failed job={token}, retrying once");
+                continue 'replay;
+            }
+            c.history.remember(crate::qvr::Frame {
                 stamp: pts,
                 bytes,
                 hevc,
             });
-            ensure!(
-                unsafe {
-                    frame_packet(
-                        d.0,
-                        frame.bytes.as_ptr(),
-                        frame.bytes.len() as i32,
-                        pts,
-                        hevc,
-                    )
-                },
-                "Recording decode failed"
-            );
         }
         trace!("replay packets={count}");
         if count == 0 {
@@ -339,6 +342,7 @@ pub fn watch(
         unsafe {
             frame_packet(d.0, std::ptr::null(), 0, 0, false);
         }
+        retry_until = None;
         from = until;
     }
     if from >= end && c.backend.is_some() {
@@ -422,6 +426,40 @@ fn live(q: &Qvr, id: &str, stream: u8, c: &mut Clock) -> Result<()> {
         thread::sleep(Duration::from_millis(350));
     }
     Ok(())
+}
+
+#[test]
+fn replay_retries_corrupt_video_once_before_reporting_failure() {
+    use std::sync::atomic::AtomicUsize;
+
+    static READS: AtomicUsize = AtomicUsize::new(0);
+    crate::qvr::install_fixture(|request| {
+        let url = request.try_clone().unwrap().build()?.url().clone();
+        if url.query_pairs().any(|(k, v)| k == "cmd" && v == "get") {
+            // Only the second read has valid video. The first watch recovers,
+            // the next exhausts its retry. Keep the QVR packet framing valid.
+            if READS.fetch_add(1, Ordering::Relaxed) != 1 {
+                let mut header = [0; 76];
+                header[12..16].copy_from_slice(b"q264");
+                header[68..].copy_from_slice(&4u64.to_le_bytes());
+                let mut body = b"\n0\n\n1\n80\n".to_vec();
+                body.extend(header);
+                body.extend([0; 4]);
+                return Ok(http::Response::new(body).into());
+            }
+        }
+        crate::demo::response(request)
+    });
+    let (q, _) = Qvr::login("demo.invalid", "demo", "demo", false, 1).unwrap();
+    let play = || {
+        let start = now() - 10_000;
+        let msg = json!({"id":"demo0", "token":-3, "start":start, "end":start + 500});
+        watch(&q, &msg, Cancel::default(), Arc::default(), None)
+    };
+    play().unwrap();
+    assert_eq!(READS.load(Ordering::Relaxed), 2);
+    assert_eq!(play().unwrap_err().to_string(), "Recording decode failed");
+    assert_eq!(READS.load(Ordering::Relaxed), 4);
 }
 
 #[test]
