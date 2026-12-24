@@ -205,6 +205,7 @@
                     check(connected && cameras.length === 1 && cameras[0].name === "Entrance" &&
                           historyError === "Surveillance logs are unavailable for this account.",
                           "Streaming channels available without management or logs");
+                    check(bookmarksReady && !bookmarks.length, "No cross-account bookmarks");
                     select(0);
                 } else if (stage === 37) {
                     check(tiles.itemAt(0).hasFrame, "Restricted viewer can watch live");
@@ -369,11 +370,16 @@
                 check(app.start === Math.max(day, eventTime - 10000), "Skip back");
                 jump(10);
                 check(app.start === eventTime, "Skip forward");
+                const clip = [markIn, markOut];
+                pointerEvents.mouseClick(track, track.width * 0.3, 45, Qt.RightButton, Qt.NoModifier, 1);
+                check(app.start === eventTime && markIn === clip[0] && markOut === clip[1], "Bookmark preserves seek and export range");
                 motion.start();
                 check(pointerEvents.mouseMove(track, track.width * 0.42, 40, 1, Qt.NoButton, Qt.NoModifier), "Hover");
             }
             if (stage === 2) {
                 check(order[2] === 0, "Reorder");
+                check(bookmarks.length === 1 && bookmarks[0].id === cameras[0].id && flags.count === 1 &&
+                      Math.abs(flags.itemAt(0).x - track.width * 0.3) < 3, "Flag on the active camera timeline");
                 check(!snapshotBusy && tiles.itemAt(1).snapshotResult === -1 &&
                       !tiles.itemAt(0).snapshotResult, "Failed save marks the source camera only");
                 const interrupted = tiles.itemAt(2);
@@ -387,6 +393,9 @@
                       "Clear old replay image and timestamp at end of recording");
                 check(hoverStarts === 1 && peek.visible && timelineImage.status === Image.Ready && app.start === markIn + 10000, "Preview without seeking");
                 pointerEvents.mouseMove(head, 100, 25, 1, Qt.NoButton, Qt.NoModifier);
+                active = 1;
+                check(!flags.count, "Flags are camera-specific");
+                active = 0;
                 enqueue(cameras[1], dir + "/running.mp4", now - 180000, now);
                 enqueue(cameras[2], dir + "/queued.mp4", now - 10000, now);
                 // A local export can finish before the next UI tick.
@@ -720,6 +729,10 @@
             if (stage === 34) {
                 clickControl(feedMenu, "Enable YOLO");
                 check(tiles.itemAt(2).detecting && !tiles.itemAt(1).detecting, "Per-camera opt in");
+                bookmarkButton.clicked();
+                Qt.callLater(() => bookmarkPopup.contentItem.parent.grabToImage(image => {
+                    check(image.saveToFile(dir + "/bookmarks.png"), "Bookmark list screenshot");
+                }));
                 interval = 650;
             }
             if (stage === 35) {
@@ -728,6 +741,11 @@
                 check(tiles.itemAt(2).token === zoomToken && tiles.itemAt(2).hasFrame, "Stream uninterrupted");
                 check(unread && notifications[0].error && notifications[0].text === notice, "Error remains in history");
                 check(notifications.some(r => r.text === "Snapshot saved" && r.count >= 2), "Group repeated notifications");
+                check(bookmarkPopup.opened && bookmarkList.count === 1, "Saved bookmarks popup");
+                const savedStamp = bookmarks[0].stamp;
+                const row = bookmarkList.itemAtIndex(0);
+                pointerEvents.mouseClick(row, 34, 20, Qt.LeftButton, Qt.NoModifier, 1);
+                check(active === 0 && app.start === savedStamp && !bookmarkPopup.visible, "Bookmark restores camera and time");
                 pointerEvents.mouseClick(gridBell, 15, 15, Qt.LeftButton, Qt.NoModifier, 1);
                 check(gridBell.popup.visible && !unread && !notice, "Opening notifications clears unread dot");
                 Qt.callLater(() => gridBell.popup.contentItem.parent.grabToImage(image => {

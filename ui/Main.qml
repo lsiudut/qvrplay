@@ -287,6 +287,30 @@ ApplicationWindow {
     property double position: pausedAt || (start ? start + Math.max(0, now - epoch) : now)
     property double markIn: 0
     property double markOut: 0
+    property var bookmarks: []
+    property bool bookmarksReady: false
+    readonly property color flagColor: light ? "#3445c8" : "#b9b1ff"
+
+    function editBookmark(mark, remove = false) {
+        if (mark.stamp > Date.now()) {
+            toast("Choose a time in the past");
+            return;
+        }
+        send({op: "bookmark", id: mark.id, stamp: mark.stamp, remove: remove});
+    }
+
+    function playBookmark(mark) {
+        const i = cameras.findIndex(cam => cam.id === mark.id);
+        if (i < 0)
+            return;
+        bookmarkPopup.close();
+        select(i);
+        day = midnight(mark.stamp, 0);
+        if (bar.xAt(mark.stamp) < 0 || bar.xAt(mark.stamp) > bar.width)
+            bar.resetView();
+        seek(mark.stamp);
+    }
+
     property var indexEntries: []
     property var historyRows: []
     readonly property var entries: indexEntries.concat(historyRows)
@@ -1202,6 +1226,15 @@ ApplicationWindow {
                 password.text = "demo";
                 login();
                 break;
+            case "bookmarks":
+                if (connected) {
+                    bookmarks = e.rows;
+                    bookmarksReady = true;
+                }
+                break;
+            case "bookmarkError":
+                toast("Could not read or save bookmarks", true, "Playback");
+                break;
             case "connected":
                 busy = false;
                 cameras = e.cams;
@@ -1884,6 +1917,9 @@ ApplicationWindow {
                         });
                         notifications = notifications.map(r => Object.assign({}, r, {camera: ""}));
                         downloads = [];
+                        bookmarkPopup.close();
+                        bookmarks = [];
+                        bookmarksReady = false;
                         drawer = "";
                         notice = "";
                         healthToken = 0;
@@ -3433,6 +3469,60 @@ ApplicationWindow {
                     visible: x >= 0 && x <= bar.width
                 }
 
+                Repeater {
+                    id: flags
+                    model: app.bookmarks.filter(b => b.id === track.camera?.id && b.stamp >= day && b.stamp < nextDay)
+                    delegate: Item {
+                        required property var modelData
+                        readonly property real markerX: bar.xAt(modelData.stamp)
+                        visible: markerX >= 0 && markerX <= bar.width
+                        x: Math.round(markerX)
+                        y: 20
+                        z: 2
+                        width: 2
+                        height: 54
+                        Rectangle {
+                            anchors.fill: parent
+                            color: app.flagColor
+                        }
+                        Canvas {
+                            width: 14
+                            height: 12
+                            property color tint: app.flagColor
+                            onTintChanged: requestPaint()
+                            onPaint: {
+                                const c = getContext("2d");
+                                c.reset();
+                                c.fillStyle = tint;
+                                c.beginPath();
+                                c.moveTo(0, 0);
+                                c.lineTo(14, 0);
+                                c.lineTo(10, 5);
+                                c.lineTo(14, 10);
+                                c.lineTo(0, 10);
+                                c.fill();
+                            }
+                        }
+                        MouseArea {
+                            x: -3
+                            y: -2
+                            width: 18
+                            height: 16
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            ToolTip.visible: containsMouse
+                            ToolTip.text: time(modelData.stamp) + "  ·  " + app.t("Right-click to remove bookmark")
+                            onClicked: m => {
+                                if (m.button === Qt.RightButton)
+                                    app.editBookmark(modelData, true);
+                                else
+                                    app.playBookmark(modelData);
+                            }
+                        }
+                    }
+                }
+
                 MouseArea {
                     id: track
 
@@ -3457,7 +3547,10 @@ ApplicationWindow {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.CrossCursor
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
                     onPressed: (m) => {
+                        if (m.button !== Qt.LeftButton)
+                            return;
                         origin = m.x;
                         markIn = 0;
                         markOut = 0;
@@ -3465,13 +3558,18 @@ ApplicationWindow {
                     onPositionChanged: (m) => {
                         // Motion within a single timestamp must also restart the timer.
                         deferPreview();
-                        if (!pressed)
+                        if (!(pressedButtons & Qt.LeftButton))
                             return ;
 
                         markIn = bar.at(Math.min(m.x, origin));
                         markOut = Math.min(now, bar.at(Math.max(m.x, origin)));
                     }
                     onReleased: (m) => {
+                        if (m.button === Qt.RightButton) {
+                            if (camera && bookmarksReady && containsMouse)
+                                app.editBookmark({id: camera.id, stamp: Math.min(nextDay - 1, bar.at(m.x))});
+                            return;
+                        }
                         if (Math.abs(origin - m.x) < 4) {
                             markIn = 0;
                             markOut = 0;
@@ -3536,8 +3634,71 @@ ApplicationWindow {
                 }
 
                 Caption {
-                    text: app.t("Hover to preview   ·   Drag to export   ·   J / L  ±10 s")
-                    visible: footer.width > (app.language === "pl" ? 765 : 690)
+                    text: app.t("Right-click to bookmark   ·   Drag to export   ·   J / L  ±10 s")
+                    visible: footer.width > (app.language === "pl" ? 940 : 850)
+                }
+
+                Action {
+                    id: bookmarkButton
+                    text: app.t("Bookmarks")
+                    enabled: bookmarksReady
+                    flatStyle: true
+                    implicitHeight: 26
+                    onClicked: bookmarkPopup.open()
+
+                    Popup {
+                        id: bookmarkPopup
+                        x: parent.width - width
+                        y: -height - 6
+                        width: 340
+                        height: Math.min(360, 80 + Math.max(1, app.bookmarks.length) * 55)
+                        margins: 10
+                        padding: 14
+                        focus: true
+                        background: Rectangle { radius: 10; color: panel; border.color: line }
+                        contentItem: ColumnLayout {
+                            Txt { text: app.t("Bookmarks"); font.weight: Font.DemiBold; font.pixelSize: 17 }
+                            Caption {
+                                Layout.fillWidth: true
+                                text: app.t("Right-click the timeline to bookmark a moment.")
+                                wrapMode: Text.WordWrap
+                            }
+                            ListView {
+                                id: bookmarkList
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                clip: true
+                                model: app.bookmarks
+                                ScrollBar.vertical: ScrollBar {}
+                                delegate: RowLayout {
+                                    required property var modelData
+                                    width: ListView.view.width - 8
+                                    height: 55
+                                    Action {
+                                        Layout.fillWidth: true
+                                        implicitHeight: 49
+                                        id: bookmarkEntry
+                                        readonly property string cameraName: cameras.find(c => c.id === modelData.id)?.name || ""
+                                        readonly property string moment: date(modelData.stamp) + "  ·  " + time(modelData.stamp)
+                                        Accessible.name: cameraName + " " + moment
+                                        contentItem: Column {
+                                            Txt { width: parent.width; elide: Text.ElideRight; text: bookmarkEntry.cameraName }
+                                            Caption { text: bookmarkEntry.moment }
+                                        }
+                                        onClicked: app.playBookmark(modelData)
+                                    }
+                                    Action {
+                                        text: "×"
+                                        flatStyle: true
+                                        Accessible.name: app.t("Remove bookmark")
+                                        ToolTip.visible: hovered
+                                        ToolTip.text: Accessible.name
+                                        onClicked: app.editBookmark(modelData, true)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 Action {

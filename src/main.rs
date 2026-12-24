@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(feature = "smoke")), windows_subsystem = "windows")]
 
+mod bookmarks;
 mod diagnostics;
 use diagnostics::trace;
 mod demo;
@@ -26,6 +27,7 @@ use std::{
 #[derive(Default)]
 struct State {
     q: Option<Arc<Qvr>>,
+    bookmarks: Option<bookmarks::Store>,
     jobs: HashMap<i64, Cancel>,
     histories: HashMap<i64, Arc<media::step::History>>,
     model_job: Option<models::Job>,
@@ -126,7 +128,8 @@ extern "C" fn request(s: *const c_char) {
                     Ok((q, cams)) => {
                         trace!("login successful cameras={}", cams.len());
                         let empty_local = q.empty_local_list();
-                        STATE.lock().unwrap().q = Some(Arc::new(q));
+                        let q = Arc::new(q);
+                        let bookmarks = bookmarks::Store::open(&host, &user, &cams).ok();
                         if let Some(dir) = recent::directory() {
                             match recent::update(&dir, &host, Some((&user, limit))) {
                                 Ok(rows) => emit(json!({"type":"recent","rows":rows})),
@@ -136,7 +139,16 @@ extern "C" fn request(s: *const c_char) {
                                 }
                             }
                         }
+                        let mut state = STATE.lock().unwrap();
+                        state.q = Some(q.clone());
+                        state.bookmarks = bookmarks;
                         emit(json!({"type":"connected","cams":cams,"emptyLocal":empty_local}));
+                        if let Some(store) = &state.bookmarks {
+                            store.publish();
+                            store.check(q);
+                        } else {
+                            emit(json!({"type":"bookmarkError"}));
+                        }
                     }
                     Err(e) => {
                         trace!("login failed");
@@ -164,7 +176,15 @@ extern "C" fn request(s: *const c_char) {
                 c.store(true, Ordering::Relaxed)
             }
         }
+        "bookmark" => {
+            if let Some(store) = &mut state.bookmarks
+                && store.edit(&m).is_err()
+            {
+                emit(json!({"type":"bookmarkError"}));
+            }
+        }
         "logout" => {
+            state.bookmarks = None;
             state.histories.clear();
             for (_, c) in state.jobs.drain() {
                 c.store(true, Ordering::Relaxed)
