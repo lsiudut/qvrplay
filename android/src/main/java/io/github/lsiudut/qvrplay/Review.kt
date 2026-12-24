@@ -73,7 +73,11 @@ internal fun Feed(session: Long, cameras: List<JSONObject>, index: Int, foregrou
             else -> events
         }
     }
-    fun toast(message: String) = Toast.makeText(context,message,Toast.LENGTH_SHORT).show()
+    val notifications = LocalNotifications.current
+    fun toast(notice: Notice) {
+        notifications.post(notice)
+        Toast.makeText(context, notice.text, Toast.LENGTH_SHORT).show()
+    }
     fun position(at: Long = frame.get()) = cameraPosition(start == 0L, paused || freezeFirst, at)
     fun openPicker() {
         if (cameras.size < 2) return
@@ -123,7 +127,8 @@ internal fun Feed(session: Long, cameras: List<JSONObject>, index: Int, foregrou
                 status = "End of recording"
                 break
             } catch (e: TimeoutCancellationException) {
-                status = "Decoder timed out"
+                status = Notice.DecoderTimeout.text
+                notifications.post(Notice.DecoderTimeout)
                 break
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
@@ -136,7 +141,10 @@ internal fun Feed(session: Long, cameras: List<JSONObject>, index: Int, foregrou
                     delay(1500L * ++retries)
                     continue
                 }
-                if (position != 0L || ++retries > 3) break
+                if (position != 0L || ++retries > 3) {
+                    notifications.post(if (position == 0L) Notice.LiveFailed else Notice.ReplayFailed)
+                    break
+                }
                 delay(1500L * retries)
             }
         }
@@ -151,6 +159,7 @@ internal fun Feed(session: Long, cameras: List<JSONObject>, index: Int, foregrou
                 request(command("calendar").put("days",dates(month))).getJSONArray("days").rows()
             } }
             ensureActive()
+            if (result.isFailure && !intervalsMissing) notifications.post(Notice.Calendar)
             intervalsMissing = result.isFailure
             if (result.isSuccess) days = result.getOrThrow()
             if (month != YearMonth.now() || intervalsMissing) break
@@ -166,6 +175,7 @@ internal fun Feed(session: Long, cameras: List<JSONObject>, index: Int, foregrou
                     .put("end",min(day.plusDays(1).millis()-1,System.currentTimeMillis())))
             } }
             ensureActive()
+            if (result.isFailure && !denied) notifications.post(Notice.Logs)
             denied = result.isFailure
             if (denied) break
             val data = result.getOrThrow()
@@ -188,6 +198,7 @@ internal fun Feed(session: Long, cameras: List<JSONObject>, index: Int, foregrou
             }
             if (start == 0L && camera.optInt("streams",2) >= 2)
                 TextButton(onClick = { sub = !sub }) { Text(if (sub) "Sub" else "Main") }
+            NotificationBell()
         }
         BoxWithConstraints((if (full) Modifier.weight(1f) else Modifier.fillMaxHeight(.32f))
             .fillMaxWidth().background(Color.Black).clipToBounds(),contentAlignment = Alignment.Center) {
@@ -231,7 +242,11 @@ internal fun Feed(session: Long, cameras: List<JSONObject>, index: Int, foregrou
                 Box(Modifier.fillMaxSize().background(Color.Black),contentAlignment = Alignment.Center) {
                     Text(status,Modifier.padding(24.dp),color = Muted)
                 }
-            Text(if (full) camera.getString("name") + "   " + time(stamp) else time(stamp), Modifier.align(Alignment.TopStart).background(Color.Black.copy(.55f)).padding(6.dp))
+            Text(if (full) camera.getString("name") + "   " + time(stamp) else time(stamp),
+                Modifier.align(Alignment.TopStart).padding(end = if (full) 48.dp else 0.dp)
+                    .background(Color.Black.copy(.55f)).padding(6.dp),
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (full) NotificationBell(Modifier.align(Alignment.TopEnd).background(Color.Black.copy(.55f)))
             TextButton(modifier = Modifier.align(Alignment.BottomEnd).background(Color.Black.copy(.55f)),
                 onClick = toggle) { Text(if (full) "Exit" else "Full screen") }
         }
@@ -243,10 +258,11 @@ internal fun Feed(session: Long, cameras: List<JSONObject>, index: Int, foregrou
             }) { Text(if (paused) "Play" else "Pause") }
             TextButton(onClick = { seek(min(stamp+10000,System.currentTimeMillis())) }) { Text("+10") }
             TextButton(enabled = status.isEmpty(), onClick = {
-                val bitmap = texture?.bitmap ?: return@TextButton toast("No frame")
+                val bitmap = texture?.bitmap ?: return@TextButton toast(Notice.NoFrame)
                 scope.launch {
                     val ok = runCatching { withContext(Dispatchers.IO) { saveMedia(context,bitmap) } }.isSuccess
-                    toast(if (ok) "Saved to Pictures/QVR Play" else "Snapshot failed")
+                    ensureActive()
+                    toast(if (ok) Notice.SnapshotSaved else Notice.SnapshotFailed)
                 }
             }) { Text("Snap") }
         }
@@ -261,9 +277,9 @@ internal fun Feed(session: Long, cameras: List<JSONObject>, index: Int, foregrou
                     export = scope.launch {
                         try {
                             withContext(Dispatchers.IO) { saveMedia(context,clip = clip,active = { isActive }) }
-                            toast("Saved to Movies/QVR Play")
+                            toast(Notice.ClipSaved)
                         } catch (_: CancellationException) { }
-                        catch (_: Exception) { toast("Clip unavailable") }
+                        catch (_: Exception) { toast(Notice.ClipFailed) }
                         finally { export = null }
                     }
                 }) { Text(if (export == null) "Save last 30s" else "Cancel clip") }
@@ -276,8 +292,8 @@ internal fun Feed(session: Long, cameras: List<JSONObject>, index: Int, foregrou
                         if (!denied) FilterChip(selected = motion, onClick = { motion = !motion },
                             label = { Text(if (motion) "Motion only" else "All events") })
                     }
-                    if (intervalsMissing) Text("Recording intervals unavailable",color = Muted)
-                    if (denied) Text("Logs unavailable. Showing recorded alarms.",color = Muted)
+                    if (intervalsMissing) Text(Notice.Calendar.text,color = Muted)
+                    if (denied) Text(Notice.Logs.text,color = Muted)
                     if (alarms.isEmpty()) Text(if (more) "No matching events on this page" else "No matching events", color = Muted)
                 }
                 items(alarms.size) { i ->

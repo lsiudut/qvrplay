@@ -5,7 +5,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -15,7 +18,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -54,14 +60,16 @@ class MainActivity : ComponentActivity() {
                             runCatching { request(JSONObject().put("op", "logout").put("session", key)) }
                         }
                     }
-                    Box(Modifier.safeDrawingPadding().fillMaxSize()) {
-                        when {
-                            account == null -> Login { session = it }
-                            selected == null -> {
-                                BackHandler { disconnect() }
-                                Cameras(account, foreground, { camera = it }, { disconnect() })
+                    NotificationHost {
+                        Box(Modifier.safeDrawingPadding().fillMaxSize()) {
+                            when {
+                                account == null -> Login { session = it }
+                                selected == null -> {
+                                    BackHandler { disconnect() }
+                                    Cameras(account, foreground, { camera = it }, { disconnect() })
+                                }
+                                else -> Review(account, selected, foreground) { camera = null }
                             }
-                            else -> Review(account, selected, foreground) { camera = null }
                         }
                     }
                 }
@@ -82,6 +90,7 @@ private fun Login(connected: (JSONObject) -> Unit) {
 @Composable
 private fun LoginForm(modifier: Modifier, connected: (JSONObject) -> Unit) {
     val context = LocalContext.current
+    val notifications = LocalNotifications.current
     val store = remember { Accounts(context) }
     var accounts by remember { mutableStateOf(store.list()) }
     var host by remember { mutableStateOf(accounts.firstOrNull()?.host.orEmpty()) }
@@ -114,8 +123,16 @@ private fun LoginForm(modifier: Modifier, connected: (JSONObject) -> Unit) {
         item {
             Spacer(Modifier.height(32.dp))
             Row(field, verticalAlignment = Alignment.CenterVertically) {
-                Text("QVR Play", Modifier.weight(1f), style = MaterialTheme.typography.headlineLarge, color = Mint)
-                TextButton(onClick = { about = true }) { Text("About") }
+                // The adaptive launcher foreground has a 180-unit viewport around the 120-unit logo.
+                Image(painterResource(R.drawable.camera), contentDescription = null,
+                    modifier = Modifier.size(36.dp).background(Mint, RoundedCornerShape(9.dp)).scale(1.5f))
+                Spacer(Modifier.width(10.dp))
+                Text("QVR Play", Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, color = Mint)
+                NotificationBell()
+                IconButton(onClick = { about = true }) {
+                    Icon(painterResource(R.drawable.info), contentDescription = "About QVR Play")
+                }
             }
             Text("Connect to your recorder", color = Muted)
         }
@@ -157,8 +174,12 @@ private fun LoginForm(modifier: Modifier, connected: (JSONObject) -> Unit) {
                                 reply.put("host", account.host)
                             }
                             password = ""
+                            if (result.has("warning")) notifications.post(Notice.Credentials)
+                            if (result.getJSONArray("cams").length() == 0) notifications.post(Notice.NoCameras)
                             connected(result)
-                        } catch (e: Exception) {
+                        } catch (e: CancellationException) { throw e }
+                        catch (e: Exception) {
+                            notifications.post(Notice.SignInFailed)
                             error = e.message ?: "Could not sign in. Try entering the password again."
                         } finally { busy = false }
                     }
@@ -197,30 +218,31 @@ private fun Cameras(session: JSONObject, foreground: Boolean, select: (JSONObjec
             delay(maxOf(1000L, until - android.os.SystemClock.elapsedRealtime()))
         }
     }
-    LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Cameras", style = MaterialTheme.typography.headlineMedium)
-                    Text(session.getString("host"), color = Muted)
-                }
-                TextButton(onClick = logout) { Text("Disconnect") }
+    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Cameras", style = MaterialTheme.typography.headlineMedium)
+                Text(session.getString("host"), color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            NotificationBell()
+            TextButton(onClick = logout) { Text("Disconnect") }
         }
-        if (session.has("warning")) item { Text(session.getString("warning"), color = Alarm) }
-        if (cameras.isEmpty()) item { Text("Signed in. No cameras are available to this account.") }
-        items(cameras) { cam ->
-            Surface(onClick = { select(cam) }, shape = MaterialTheme.shapes.large, color = Panel) {
-                Row(Modifier.fillMaxWidth().padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
-                    PreviewImage(images[cam.getString("id")])
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(cam.getString("name"), style = MaterialTheme.typography.titleMedium)
-                        val state = cam.optString("connection")
-                        Text(listOf(state,cam.optString("resolution")).filter { it.isNotBlank() }.joinToString("  ·  "),
-                            color = when (state) { "Connected" -> Mint; "Inactive" -> Alarm; else -> Muted })
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (session.has("warning")) item { Text(session.getString("warning"), color = Alarm) }
+            if (cameras.isEmpty()) item { Text("Signed in. No cameras are available to this account.") }
+            items(cameras) { cam ->
+                Surface(onClick = { select(cam) }, shape = MaterialTheme.shapes.large, color = Panel) {
+                    Row(Modifier.fillMaxWidth().padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
+                        PreviewImage(images[cam.getString("id")])
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(cam.getString("name"), style = MaterialTheme.typography.titleMedium)
+                            val state = cam.optString("connection")
+                            Text(listOf(state,cam.optString("resolution")).filter { it.isNotBlank() }.joinToString("  ·  "),
+                                color = when (state) { "Connected" -> Mint; "Inactive" -> Alarm; else -> Muted })
+                        }
+                        Text("▶", color = Mint)
                     }
-                    Text("▶", color = Mint)
                 }
             }
         }

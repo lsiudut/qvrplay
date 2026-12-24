@@ -6,6 +6,7 @@ Experimental single-camera viewer for ARM64 phones running Android 10 or later. 
 
 Install the debug APK on a test phone with `adb install -r android/build/outputs/apk/debug/qvrplay-debug.apk`. Enter a hostname or IP with an optional HTTPS port. Choose a camera, then try these controls.
 
+- Tap the bell to review notifications. A red dot marks unread messages. The app keeps the latest 100 entries on the device, groups consecutive repeats and lets you clear the history. It stores message types, times and counts without credentials, camera names or raw recorder responses.
 - Camera previews load when you open the list and refresh every 30 seconds in the foreground. The app fetches at most two thumbnails at a time.
 - Tap an event to start three seconds earlier. Visible rows request thumbnails from the event time. If QVR denies snapshots, the player tries recorded video. **Motion only** hides motion stops and other log entries by default. Switch to **All events** to see unfiltered log messages. Without log permission, the list shows available alarm intervals.
 - Pull down on unzoomed portrait video or tap the camera name to switch cameras. In live view, the picker shows live previews and opens the new camera live. During replay, it pauses at the displayed frame and shows other cameras at that same instant. Switching preserves the replay time and any manual pause. Cameras without previews remain selectable.
