@@ -1,6 +1,6 @@
 //! Keep vendor libraries, the process-global ORT runtime, and GPU failures
 //! outside the viewer. One private socket carries model-sized RGB and boxes.
-use super::{Detection, Detector, Letterbox};
+use super::{Detection, Detector, Letterbox, trace};
 use anyhow::{Result, ensure};
 use std::{
     io::{Read, Write},
@@ -23,6 +23,12 @@ pub(super) struct Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
+        if !self.ready {
+            trace!(
+                "MIGraphX stopped before ready after_ms={}",
+                self.started.elapsed().as_millis()
+            );
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -53,12 +59,19 @@ impl Worker {
         let (socket, peer) = UnixStream::pair()?;
         socket.set_write_timeout(Some(Duration::from_secs(5)))?;
         let mut command = Command::new(std::env::current_exe()?);
+        // ORT's intra-op limit does not cover MIGraphX's GPU compiler.
+        // Leave CPU capacity for playback and detection during a cache miss.
+        if std::env::var_os("MIGRAPHX_GPU_COMPILE_PARALLEL").is_none() {
+            command.env("MIGRAPHX_GPU_COMPILE_PARALLEL", "2");
+        }
         if std::env::var_os("ORT_MIGRAPHX_MODEL_CACHE_PATH").is_none()
             && let Some(base) = crate::settings::directory("XDG_CACHE_HOME", ".cache")
         {
             let cache = base.join("migraphx");
             if crate::settings::create_private_directory(&cache).is_ok() {
                 command.env("ORT_MIGRAPHX_MODEL_CACHE_PATH", cache);
+            } else {
+                trace!("MIGraphX model cache directory unavailable");
             }
         }
         let child = command
@@ -75,6 +88,7 @@ impl Worker {
         };
         send(&mut worker.socket, path.as_bytes())?;
         worker.socket.set_nonblocking(true)?;
+        trace!("MIGraphX worker started");
         Ok(worker)
     }
 
@@ -102,6 +116,10 @@ impl Worker {
             self.socket.set_nonblocking(false)?;
             self.socket.set_read_timeout(Some(Duration::from_secs(5)))?;
             self.ready = true;
+            trace!(
+                "MIGraphX worker ready after_ms={}",
+                self.started.elapsed().as_millis()
+            );
         }
         send(
             &mut self.socket,
