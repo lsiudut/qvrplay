@@ -54,6 +54,8 @@ Omit `--demo` to connect over HTTPS. The desktop app remembers the recorder and 
 
 Linux automatically selects [VA-API or VDPAU](docs/guide.md#video-performance) when available. Compatible VA-API systems support zero-copy display via DMA-BUF. The AppImage includes ONNX Runtime for CPU detection.
 
+**[GPU inference for YOLO](docs/guide.md#experimental-amd-gpu-inference-on-linux) is experimental.** So far, we’ve tested it only on Linux with AMD ROCm and the MIGraphX provider for ONNX Runtime. To enable it, select **Try GPU inference (experimental)** in **Settings → YOLO**. The first run can take several minutes to compile the model. Detection continues on the CPU during setup and falls back to the CPU if the GPU is unavailable.
+
 ### Arch Linux
 
 The [PKGBUILD](packaging/PKGBUILD) builds the current Git commit. With `base-devel`, `git` and `python` installed, run as a regular user from the repository root.
@@ -64,7 +66,7 @@ makepkg -si
 qvrplay --demo
 ```
 
-For local YOLO detection, install `onnxruntime-cpu` as well.
+For local YOLO detection, install `onnxruntime-cpu` for CPU inference or `onnxruntime-rocm` for experimental AMD GPU inference.
 
 ### Build from source
 
