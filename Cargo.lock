@@ -804,6 +804,8 @@ dependencies = [
  "futures-util",
  "http",
  "httparse",
+ "libc",
+ "libloading",
  "ort",
  "pkg-config",
  "qvrplay-core",

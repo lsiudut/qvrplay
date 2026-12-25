@@ -290,6 +290,9 @@ impl Detector {
             MIGraphX::default()
                 .register(&mut builder)
                 .map_err(runtime_error)?;
+            if let Err(error) = migraphx::configure_wait() {
+                eprintln!("MIGraphX wait mode: {error}");
+            }
         }
         #[cfg(test)]
         if gpu && std::env::var_os("QVRPLAY_PROFILE_GPU").is_some() {

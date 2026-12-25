@@ -26,6 +26,8 @@ tokio = { version = "1", features = ["rt", "time", "net"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+libloading = "0.9"
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["migraphx"] }
 
 [target.'cfg(windows)'.dependencies]

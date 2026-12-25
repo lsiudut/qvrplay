@@ -143,6 +143,33 @@ impl Worker {
     }
 }
 
+// Resolve HIP through the provider already loaded by ORT so we use its exact
+// runtime without loading ROCm into the viewer or requiring it at link time.
+pub(super) fn configure_wait() -> Result<()> {
+    use libloading::os::unix::Library;
+    const SCHEDULE_MASK: u32 = 0x7;
+    const BLOCKING_SYNC: u32 = 0x4;
+    if std::env::var("QVRPLAY_HIP_WAIT").as_deref() == Ok("default") {
+        return Ok(());
+    }
+    // SAFETY: RTLD_NOLOAD only gets an existing provider handle. Both signatures
+    // match hip_runtime_api.h and the symbols are used within its lifetime.
+    unsafe {
+        let provider = Library::open(
+            Some("libonnxruntime_providers_migraphx.so"),
+            libc::RTLD_NOLOAD | libc::RTLD_LAZY,
+        )?;
+        let get = provider.get::<unsafe extern "C" fn(*mut u32) -> i32>("hipGetDeviceFlags")?;
+        let set = provider.get::<unsafe extern "C" fn(u32) -> i32>("hipSetDeviceFlags")?;
+        let mut flags = 0;
+        let status = get(&mut flags);
+        ensure!(status == 0, "hipGetDeviceFlags returned {status}");
+        let status = set((flags & !SCHEDULE_MASK) | BLOCKING_SYNC);
+        ensure!(status == 0, "hipSetDeviceFlags returned {status}");
+    }
+    Ok(())
+}
+
 pub(crate) fn serve() -> Result<()> {
     let mut socket = UnixStream::from(std::io::stdin().as_fd().try_clone_to_owned()?);
     socket.peer_addr()?;
