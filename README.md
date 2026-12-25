@@ -8,7 +8,7 @@ An independent viewer for **QNAP QVR Pro**. Watch live video, find a motion even
 
 ![Four live cameras with timestamps and bitrates above a shared recording timeline](docs/live.png)
 
-Drag cameras into the grid, double-click for fullscreen and scroll to zoom. Seek once to replay the same moment on every camera. QVR Play switches streams as you resize the grid.
+Drag cameras into the grid, double-click for fullscreen and scroll to zoom. Seek once to replay the same moment on every camera. By default QVR Play switches streams as you resize the grid. On desktop and Android, choose **Live stream → High** or **Sub** in settings to lock the stream quality.
 
 - **Listen to a camera.** Turn on audio in Settings to hear the active feed. Both desktop and Android can show timestamps and bitrate, and warn when playback falls behind.
 - **Review motion.** Pick an alert to jump to the recording. The motion filter hides stop notifications. Choose **All events** for the full log.

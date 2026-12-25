@@ -44,6 +44,16 @@ pub enum Accent {
     Green,
 }
 
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LiveQuality {
+    High,
+    Sub,
+    #[default]
+    #[serde(other)]
+    Auto,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct General {
@@ -59,6 +69,7 @@ pub struct General {
     pub animations: bool,
     pub show_timestamp: bool,
     pub show_bitrate: bool,
+    pub live_quality: LiveQuality,
     pub audio: bool,
     pub hardware: bool,
     pub parallel: usize,
@@ -79,6 +90,7 @@ impl Default for General {
             animations: true,
             show_timestamp: true,
             show_bitrate: false,
+            live_quality: LiveQuality::Auto,
             audio: false,
             hardware: true,
             parallel: 4,
@@ -182,6 +194,7 @@ mod tests {
         assert_eq!(General::load(dir).theme, Theme::Dark);
         assert_eq!(General::load(dir).accent, Accent::Green);
         assert!(!General::load(dir).keep_streams);
+        assert_eq!(General::load(dir).live_quality, LiveQuality::Auto);
         assert!(General::load(dir).animations);
         assert!(General::load(dir).show_timestamp);
         assert!(!General::load(dir).show_bitrate);
@@ -205,6 +218,7 @@ mod tests {
                 animations: false,
                 show_timestamp: false,
                 show_bitrate: true,
+                live_quality: LiveQuality::Sub,
                 audio: true,
                 hardware: false,
                 parallel: 3,
@@ -221,6 +235,7 @@ mod tests {
         assert!(!loaded.animations);
         assert!(!loaded.show_timestamp);
         assert!(loaded.show_bitrate);
+        assert_eq!(loaded.live_quality, LiveQuality::Sub);
         assert!(loaded.audio);
         assert_eq!(loaded.snapshot_dir, "Zdjęcia");
         assert_eq!(loaded.yolo_model, "Zwierzęta.onnx");

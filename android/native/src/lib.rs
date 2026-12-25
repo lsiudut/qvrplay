@@ -77,7 +77,9 @@ fn preview(
         )
     };
     if stamp == 0 {
-        if let Ok(bytes) = q.snapshot(id, None, cancel)
+        // QVR snapshots do not let callers select a stream.
+        if m["forceStream"] != true
+            && let Ok(bytes) = q.snapshot(id, None, cancel)
             && !jpeg(env, bytes)?
         {
             return Ok(());

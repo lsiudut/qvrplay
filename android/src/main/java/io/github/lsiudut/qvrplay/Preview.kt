@@ -30,12 +30,15 @@ import kotlin.math.roundToInt
 private val slots = Semaphore(2)
 private const val WIDTH = 224
 
-suspend fun preview(session: Long, id: String, stamp: Long, sub: Boolean = false): Bitmap? =
-    slots.withPermit {
+internal suspend fun preview(session: Long, id: String, stamp: Long,
+                             quality: LiveQuality = LiveQuality.Auto, streams: Int = 0): Bitmap? {
+    if (stamp == 0L && quality.unavailable(streams)) return null
+    return slots.withPermit {
         withContext(Dispatchers.IO) {
             ensureActive()
             val body = JSONObject().put("op", "preview").put("session", session)
-                .put("id", id).put("stamp", stamp).put("sub", sub)
+                .put("id", id).put("stamp", stamp).put("sub", quality.useSub(streams > 1))
+                .put("forceStream", quality != LiveQuality.Auto)
             val decoder = PreviewDecoder(stamp)
             try {
                 request(body) { bytes, t, hevc ->
@@ -56,6 +59,7 @@ suspend fun preview(session: Long, id: String, stamp: Long, sub: Boolean = false
             }
         }
     }
+}
 
 private fun smallJpeg(bytes: ByteArray): Bitmap? {
     val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }

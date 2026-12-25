@@ -29,7 +29,8 @@ internal fun CameraPicker(
 ) {
     // Use the same source for previews and the destination stream.
     val live = at.stamp == 0L
-    val cache = remember(at) { LruCache<String, Bitmap>(48) }
+    val quality = if (live) LocalPlayback.current.quality else LiveQuality.Auto
+    val cache = remember(at, quality) { LruCache<String, Bitmap>(48) }
     val others = remember(cameras, current) { cameras.indices.filter { it != current } }
     val height = LocalWindowInfo.current.containerSize.height
     val maxHeight = with(LocalDensity.current) { height.toDp() * .58f }
@@ -55,12 +56,13 @@ internal fun CameraPicker(
                     val next = others[slot]
                     val cam = cameras[next]
                     val id = cam.getString("id")
-                    var image by remember(id) { mutableStateOf(cache.get(id)) }
-                    var loaded by remember(id) { mutableStateOf(image != null) }
-                    LaunchedEffect(foreground, id) {
+                    val streams = cam.optInt("streams", 0)
+                    var image by remember(id, quality) { mutableStateOf(cache.get(id)) }
+                    var loaded by remember(id, quality) { mutableStateOf(image != null) }
+                    LaunchedEffect(foreground, id, quality) {
                         if (!foreground || loaded) return@LaunchedEffect
                         delay(180)
-                        image = preview(session, id, at.stamp, sub = live && cam.optInt("streams", 1) > 1)
+                        image = preview(session, id, at.stamp, quality, streams)
                         image?.let { cache.put(id, it) }
                         loaded = true
                     }
@@ -73,6 +75,7 @@ internal fun CameraPicker(
                                 when {
                                     bitmap != null -> Image(bitmap.asImageBitmap(), null,
                                         Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                                    quality.unavailable(streams) -> Text("Substream unavailable", color = Alarm)
                                     loaded -> Text("No preview", color = Muted)
                                     else -> CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                                 }

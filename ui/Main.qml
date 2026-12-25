@@ -13,6 +13,7 @@ ApplicationWindow {
     property bool showTimestamp: true
     property bool showBitrate: false
     property bool cameraAudio: false
+    property string liveQuality: "auto"
     property string themeName: "dark"
     property string accentName: "green"
     property var previewSettings: null
@@ -72,7 +73,7 @@ ApplicationWindow {
               parallel: parallelRequests, language: language, snapshot_dir: snapshotDir,
               yolo_model: yoloModel, yolo_hardware: yoloHardware, yolo_confidence: yoloConfidence, yolo_classes: yoloClasses,
               theme: themeName, accent: accentName, keep_streams: keepStreams,
-              animations: animations, show_timestamp: showTimestamp, show_bitrate: showBitrate, audio: cameraAudio});
+              animations: animations, show_timestamp: showTimestamp, show_bitrate: showBitrate, audio: cameraAudio, live_quality: liveQuality});
     }
 
     // Both settings windows share a single download. A completed file only
@@ -1186,6 +1187,7 @@ ApplicationWindow {
                 showTimestamp = e.general.show_timestamp;
                 showBitrate = e.general.show_bitrate;
                 cameraAudio = e.general.audio;
+                liveQuality = e.general.live_quality;
                 themeName = e.general.theme;
                 accentName = e.general.accent;
                 parallelRequests = e.general.parallel;
@@ -2211,7 +2213,7 @@ ApplicationWindow {
                     readonly property real expanded: wall.expandingIndex === index ? wall.expansion : 0
                     readonly property bool backgroundFeed: solo >= 0 && solo !== index
                     property bool watching: connected && order.includes(index) && (!backgroundFeed || app.keepStreams || wall.expansion < 1)
-                    property bool requestedSub: false
+                    property string requestedQuality: "high"
                     property int token: 0
                     property int stepToken: 0
                     readonly property CameraHealth health: CameraHealth {
@@ -2366,9 +2368,16 @@ ApplicationWindow {
                         centerOn(cx, cy);
                     }
                     property bool preferSub: false
-                    readonly property bool canChooseSub: !app.start && modelData.streams > 1
-                    property bool sub: backgroundFeed ? requestedSub : preferSub ||
-                        (modelData.streams !== 1 && width * zoom * Screen.devicePixelRatio < 850 && height * zoom * Screen.devicePixelRatio < 600)
+                    readonly property bool canChooseSub: !app.start && app.liveQuality === "auto" && modelData.streams > 1
+                    readonly property string quality: {
+                        if (app.liveQuality !== "auto")
+                            return app.liveQuality;
+                        if (backgroundFeed)
+                            return requestedQuality;
+                        const small = width * zoom * Screen.devicePixelRatio < 850 &&
+                                      height * zoom * Screen.devicePixelRatio < 600;
+                        return modelData.streams !== 1 && (preferSub || small) ? "autoSub" : "high";
+                    }
                     property bool alert: !start && (now - (lastAlarm[modelData.id] || 0) < 6000 || indexEntries.some((e) => {
                         return e.id === modelData.id && e.event && e.start <= now && now - e.start < 6000;
                     }))
@@ -2486,6 +2495,14 @@ ApplicationWindow {
                                 requestFrame(pausedAt, 0);
                             return;
                         }
+                        if (watching && !app.start && quality === "sub" && modelData.streams === 1) {
+                            stop();
+                            requestedQuality = quality;
+                            recovering = false;
+                            mode = "";
+                            status = "Substream unavailable";
+                            return;
+                        }
                         const previous = seamless && watching && hasFrame ? token : 0;
                         if (previous) {
                             endPrefetch.stop();
@@ -2503,7 +2520,7 @@ ApplicationWindow {
                         replayBlank = false;
                         measuredAt = 0;
                         bitsPerSecond = 0;
-                        requestedSub = sub;
+                        requestedQuality = quality;
                         liveSession = !app.start;
                         if (!liveSession)
                             recovering = false;
@@ -2513,7 +2530,7 @@ ApplicationWindow {
                             "token": token,
                             "previous": previous,
                             "id": modelData.id,
-                            "sub": sub,
+                            "quality": requestedQuality,
                             "start": start ? Math.floor(position) : 0,
                             "epoch": Math.max(now, epoch),
                             "end": replayEnd,
@@ -2538,7 +2555,7 @@ ApplicationWindow {
                             stop();
                         }
                     }
-                    onSubChanged: {
+                    onQualityChanged: {
                         if (watching && !start)
                             resizeDelay.restart();
                     }
@@ -2548,9 +2565,9 @@ ApplicationWindow {
                         id: resizeDelay
                         interval: 180
                         onTriggered: {
-                            if (tile.watching && !app.start && !tile.backgroundFeed &&
-                                !restart.running && tile.requestedSub !== tile.sub)
-                                tile.refresh(true);
+                            if (tile.watching && !app.start && !app.pausedAt &&
+                                !restart.running && tile.requestedQuality !== tile.quality)
+                                tile.refresh(app.liveQuality === "auto");
                         }
                     }
                     Component.onDestruction: {
@@ -2560,6 +2577,7 @@ ApplicationWindow {
                     }
 
                     Connections {
+                        function onLiveQualityChanged() { tile.preferSub = false }
                         function onRevisionChanged() {
                             if (tile.watching)
                                 restart.restart();
@@ -2955,7 +2973,7 @@ ApplicationWindow {
                                 text: app.t("Video delayed · Check connection")
                             }
                             Action {
-                                visible: tile.canChooseSub && !tile.requestedSub
+                                visible: tile.canChooseSub && tile.requestedQuality === "high"
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 text: app.t("Prefer substream")
                                 onClicked: tile.preferSub = true
@@ -2964,7 +2982,7 @@ ApplicationWindow {
                     }
 
                     Action {
-                        visible: tile.status !== "" && tile.status !== "Connecting…"
+                        visible: tile.status !== "" && tile.status !== "Connecting…" && tile.status !== "Substream unavailable"
                         anchors.horizontalCenter: parent.horizontalCenter
                         y: parent.height / 2 + 25
                         text: app.t("Retry")
@@ -4461,6 +4479,7 @@ ApplicationWindow {
         property bool timestamp: true
         property bool bitrate: false
         property bool audio: false
+        property string quality: "auto"
         property string themeChoice: "dark"
         property string accentChoice: "green"
         property string selectedLanguage: "en"
@@ -4473,7 +4492,7 @@ ApplicationWindow {
         readonly property bool dirty: folder !== app.snapshotDir || selectedLanguage !== app.language ||
             gpu !== app.yoloHardware || modelFile !== app.yoloModel || confidence !== app.yoloConfidence || classes.text.trim() !== app.yoloClasses ||
             limit !== app.parallelRequests || hardware !== app.hardwareAcceleration ||
-            audio !== app.cameraAudio || animate !== app.animations || timestamp !== app.showTimestamp || bitrate !== app.showBitrate ||
+            quality !== app.liveQuality || audio !== app.cameraAudio || animate !== app.animations || timestamp !== app.showTimestamp || bitrate !== app.showBitrate ||
             keep !== app.keepStreams || themeChoice !== app.themeName || accentChoice !== app.accentName
 
         function openDetection() {
@@ -4490,6 +4509,7 @@ ApplicationWindow {
             app.showTimestamp = timestamp;
             app.showBitrate = bitrate;
             app.cameraAudio = audio;
+            app.liveQuality = quality;
             app.themeName = themeChoice;
             app.accentName = accentChoice;
             app.language = selectedLanguage;
@@ -4536,6 +4556,7 @@ ApplicationWindow {
             timestamp = app.showTimestamp;
             bitrate = app.showBitrate;
             audio = app.cameraAudio;
+            quality = app.liveQuality;
             themeChoice = app.themeName;
             accentChoice = app.accentName;
             settingsTabs.currentIndex = 0;
@@ -4578,7 +4599,7 @@ ApplicationWindow {
                 visible: settingsTabs.currentIndex === 0
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                spacing: 4
+                spacing: 2
 
                 RowLayout {
                     Layout.fillWidth: true
@@ -4600,6 +4621,29 @@ ApplicationWindow {
                         Accessible.checkable: true
                         Accessible.checked: primary
                         onClicked: settingsPopup.selectedLanguage = "pl"
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Txt {
+                        text: app.t("Live stream")
+                        font.weight: Font.DemiBold
+                        Layout.fillWidth: true
+                    }
+                    Repeater {
+                        model: ["Auto", "High", "Sub"]
+                        Action {
+                            required property string modelData
+                            text: app.t(modelData)
+                            implicitHeight: 28
+                            leftPadding: 9
+                            rightPadding: 9
+                            primary: settingsPopup.quality === modelData.toLowerCase()
+                            Accessible.checkable: true
+                            Accessible.checked: primary
+                            onClicked: settingsPopup.quality = modelData.toLowerCase()
+                        }
                     }
                 }
 

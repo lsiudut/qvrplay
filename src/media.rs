@@ -199,6 +199,22 @@ fn bridge_resume(c: &mut Clock, packets: &[Arc<crate::qvr::Frame>], through: i64
     unsafe { frame_packet(d.0, std::ptr::null(), 0, 0, false) };
 }
 
+// Only automatic selection may fall back to the main stream.
+fn live_streams(policy: &str) -> &'static [u8] {
+    match policy {
+        "sub" => &[1],
+        "autoSub" => &[1, 0],
+        _ => &[0],
+    }
+}
+
+#[test]
+fn forced_quality_never_changes_stream_on_failure() {
+    assert_eq!(live_streams("high"), &[0]);
+    assert_eq!(live_streams("sub"), &[1]);
+    assert_eq!(live_streams("autoSub"), &[1, 0]);
+}
+
 pub fn watch(
     q: &Qvr,
     msg: &Value,
@@ -237,7 +253,7 @@ pub fn watch(
     }
     if c.live {
         let mut last = None;
-        for stream in (0..=u8::from(msg["sub"] == true)).rev() {
+        for &stream in live_streams(msg["quality"].as_str().unwrap_or("high")) {
             if c.cancel.load(Ordering::Relaxed) {
                 return Ok(());
             }

@@ -311,6 +311,11 @@
                         loginSettings.contentChildren[0].grabToImage(image => {
                             check(image.saveToFile(dir + "/settings.png"), "Settings screenshot");
                             check(loginSettings.opened && loginSettings.limit === 4, "Login settings");
+                            clickControl(loginSettings, "High");
+                            check(loginSettings.quality === "high" && app.liveQuality === "auto", "Quality waits for Apply");
+                            clickControl(loginSettings, "Sub");
+                            check(loginSettings.quality === "sub", "Select substream");
+                            clickControl(loginSettings, "Auto");
                             if (!softwareOnly)
                                 clickControl(loginSettings, "Hardware acceleration");
                             for (let n = 0; n < 3; n++)
@@ -365,11 +370,17 @@
                 app.showNormal();
                 alertsButton.clicked();
                 check(drawer === "Alerts", "Beacon opens alerts");
+                app.liveQuality = "sub";
+                check(tiles.itemAt(0).quality === "sub", "Force substream");
+                app.liveQuality = "high";
             }
 
             if (stage === 1) {
                 check(!snapshotBusy && notice === "Snapshot saved" && tiles.itemAt(0).snapshotResult === 1,
                       "Green check for a successful live snapshot");
+                for (let i = 0; i < tiles.count; i++)
+                    check(tiles.itemAt(i).mode.startsWith("Main"), "High quality across grid");
+                app.liveQuality = "auto";
                 snapshotDir = dir + "/missing-folder";
                 snapshot(1);
                 snapshotDir = dir;

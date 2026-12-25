@@ -5,6 +5,16 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class NavigationTest {
+    @Test fun liveQualityHonorsForcedStreamsAndKeepsAutoDefaults() {
+        assertEquals(true, LiveQuality.Auto.useSub(true))
+        assertEquals(false, LiveQuality.Auto.useSub(false))
+        assertEquals(true, LiveQuality.Sub.useSub(false))
+        assertEquals(false, LiveQuality.High.useSub(true))
+        assertEquals(true, LiveQuality.Sub.unavailable(1))
+        assertEquals(false, LiveQuality.Sub.unavailable(0))
+        assertEquals(false, LiveQuality.Sub.unavailable(2))
+    }
+
     @Test fun pullDownNeedsAnUnzoomedVerticalDrag() {
         assertEquals(true, opensPicker(4f, 85f, 60f, 1f))
         assertEquals(false, opensPicker(4f, 85f, 60f, 2f))

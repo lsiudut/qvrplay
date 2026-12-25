@@ -52,7 +52,11 @@ internal fun Feed(session: Long, cameras: List<JSONObject>, index: Int, foregrou
     var freezeFirst by remember { mutableStateOf(initial.paused) }
     var paused by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("Connecting…") }
-    var sub by remember { mutableStateOf(false) }
+    val options = LocalPlayback.current
+    val quality = options.quality
+    var manualSub by remember(quality) { mutableStateOf(false) }
+    val sub = start == 0L && quality.useSub(manualSub)
+    val noSub = start == 0L && quality.unavailable(camera.optInt("streams", 0))
     var calendar by remember { mutableStateOf(false) }
     var month by remember { mutableStateOf(YearMonth.now()) }
     var days by remember { mutableStateOf(emptyList<JSONObject>()) }
@@ -96,7 +100,6 @@ internal fun Feed(session: Long, cameras: List<JSONObject>, index: Int, foregrou
         calendar = false
     }
 
-    val options = LocalPlayback.current
     val holdingReplay = picker != null
     var meter by remember { mutableStateOf<StreamMeter?>(null) }
     var stats by remember(meter) { mutableStateOf(StreamStats()) }
@@ -108,10 +111,14 @@ internal fun Feed(session: Long, cameras: List<JSONObject>, index: Int, foregrou
             delay(250)
         }
     }
-    LaunchedEffect(surface,attempt,foreground,paused,sub,holdingReplay,options.audio) {
+    LaunchedEffect(surface,attempt,foreground,paused,sub,noSub,holdingReplay,options.audio) {
         meter = null
         val output = surface ?: return@LaunchedEffect
         if (!foreground || paused || holdingReplay) return@LaunchedEffect
+        if (noSub) {
+            status = "Substream unavailable"
+            return@LaunchedEffect
+        }
         var position = if (start == 0L) 0L else stamp
         var retries = 0
         while (isActive) {
@@ -215,8 +222,8 @@ internal fun Feed(session: Long, cameras: List<JSONObject>, index: Int, foregrou
                     style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, fill = false))
                 if (cameras.size > 1) Text("  ▾")
             }
-            if (start == 0L && camera.optInt("streams",2) >= 2)
-                TextButton(onClick = { sub = !sub }) { Text(if (sub) "Sub" else "Main") }
+            if (start == 0L && quality == LiveQuality.Auto && camera.optInt("streams",2) >= 2)
+                TextButton(onClick = { manualSub = !manualSub }) { Text(if (sub) "Sub" else "Main") }
             PlaybackSettings()
             NotificationBell()
         }
@@ -276,8 +283,8 @@ internal fun Feed(session: Long, cameras: List<JSONObject>, index: Int, foregrou
                 Surface(color = Color(0xee281c12), shape = MaterialTheme.shapes.medium) {
                     Column(Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("Video delayed · Check connection", color = Alarm)
-                        if (start == 0L && !sub && camera.optInt("streams", 1) > 1)
-                            TextButton(onClick = { sub = true }) { Text("Switch to substream") }
+                        if (start == 0L && quality == LiveQuality.Auto && !sub && camera.optInt("streams", 1) > 1)
+                            TextButton(onClick = { manualSub = true }) { Text("Switch to substream") }
                     }
                 }
             }

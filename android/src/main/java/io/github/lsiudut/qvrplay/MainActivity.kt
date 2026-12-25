@@ -240,15 +240,16 @@ private fun LoginForm(modifier: Modifier, connected: (JSONObject) -> Unit) {
 @Composable
 private fun Cameras(session: JSONObject, foreground: Boolean, select: (JSONObject) -> Unit, logout: () -> Unit) {
     val cameras = remember(session) { session.getJSONArray("cams").rows() }
-    val images = remember(session) { mutableStateMapOf<String, android.graphics.Bitmap>() }
-    LaunchedEffect(session, foreground) {
+    val quality = LocalPlayback.current.quality
+    val images = remember(session, quality) { mutableStateMapOf<String, android.graphics.Bitmap>() }
+    LaunchedEffect(session, foreground, quality) {
         if (!foreground) return@LaunchedEffect
         while (isActive) {
             val until = android.os.SystemClock.elapsedRealtime() + 30000
             coroutineScope {
                 for (cam in cameras) launch {
                     val id = cam.getString("id")
-                    val frame = preview(session.getLong("session"), id, 0, cam.optInt("streams", 1) > 1)
+                    val frame = preview(session.getLong("session"), id, 0, quality, cam.optInt("streams", 0))
                     if (frame == null) images.remove(id) else images[id] = frame
                 }
             }
@@ -275,6 +276,8 @@ private fun Cameras(session: JSONObject, foreground: Boolean, select: (JSONObjec
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(cam.getString("name"), style = MaterialTheme.typography.titleMedium)
+                            if (quality.unavailable(cam.optInt("streams", 0)))
+                                Text("Substream unavailable", color = Alarm)
                             val state = cam.optString("connection")
                             Text(listOf(state,cam.optString("resolution")).filter { it.isNotBlank() }.joinToString("  ·  "),
                                 color = when (state) { "Connected" -> Mint; "Inactive" -> Alarm; else -> Muted })
