@@ -131,6 +131,34 @@ impl Qvr {
         self.log_page(channels, begin, end, offset, 50, None)
     }
 
+    // Background lookups are independent of the selected date and drawer cursor.
+    pub fn motion_window(&self, m: &Value, cancel: &AtomicBool) -> Result<Value> {
+        let begin = m["begin"].as_i64().context("Missing start")?;
+        let end = m["end"].as_i64().context("Missing end")?;
+        ensure!(
+            begin <= end && end.saturating_sub(begin) <= 120_000,
+            "Invalid motion window"
+        );
+        let mut entries = Vec::new();
+        let mut offset = 0;
+        for _ in 0..3 {
+            let page = self.log_page(&self.channels, begin, end, offset, 500, Some(cancel))?;
+            for row in page["entries"].as_array().context("Missing log entries")? {
+                if row["motion"] == true {
+                    entries.push(
+                        json!({"id":row["id"], "start":row["start"], "end":row["end"],
+                        "event":true, "motion":true}),
+                    );
+                }
+            }
+            if page["more"] != true {
+                break;
+            }
+            offset = page["next"].as_i64().context("Missing log offset")?;
+        }
+        Ok(json!({"begin": begin, "end": end, "entries": entries}))
+    }
+
     fn log_page(
         &self,
         ids: &[String],

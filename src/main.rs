@@ -271,16 +271,17 @@ extern "C" fn request(s: *const c_char) {
                 emit(json!({"type":"export","token":token,"status":status,"error":error}));
             });
         }
-        "health" | "alerts" | "alarm" | "thumbnail" => {
+        "health" | "alerts" | "alarm" | "motion" | "thumbnail" => {
             let Some(q) = state.q.clone() else { return };
             let cancel = Cancel::default();
-            if m["op"] == "thumbnail" || m["op"] == "health" {
+            if matches!(m["op"].as_str(), Some("thumbnail" | "health" | "motion")) {
                 state.jobs.insert(token, cancel.clone());
             }
             thread::spawn(move || {
                 let kind = m["op"].as_str().unwrap();
                 let result = match kind {
                     "health" => q.health(&m, &cancel),
+                    "motion" => q.motion_window(&m, &cancel),
                     "thumbnail" => q
                         .thumbnail(
                             &m,
@@ -294,7 +295,7 @@ extern "C" fn request(s: *const c_char) {
                     "alarm" => q.alarm(&m),
                     _ => q.alerts(&m),
                 };
-                if matches!(kind, "thumbnail" | "health") {
+                if matches!(kind, "thumbnail" | "health" | "motion") {
                     STATE.lock().unwrap().jobs.remove(&token);
                 }
                 let mut event = result.unwrap_or_else(|e| json!({"error":e.to_string()}));

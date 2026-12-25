@@ -339,8 +339,131 @@ ApplicationWindow {
     property double nextPreviewAt: 0
     property var alarmCursor: ({
     })
-    property var lastAlarm: ({
-    })
+    // Wall-clock alarms are session state. Browsing another date must not
+    // erase them or feed today's log entries into the historical drawer.
+    readonly property color liveRed: light ? "#cf1830" : "#ff4056"
+    readonly property color replayOrange: "#ff9d32"
+    property double signedInAt: 0
+    property int livePollToken: 0
+    property var lastAlarm: ({})
+    property int motionToken: 0
+    property var motionWindow: null
+    property var returnPoint: null
+
+    function noteLiveMotion(rows, at) {
+        const next = Object.assign({}, lastAlarm);
+        let changed = false;
+        for (const row of rows) {
+            if (!row.id || !row.motion || row.start < Math.max(signedInAt, at - 20000) ||
+                row.start > at || row.start <= (next[row.id]?.stamp || 0))
+                continue;
+            next[row.id] = {stamp: row.start, until: at + 6000};
+            changed = true;
+        }
+        if (changed)
+            lastAlarm = next;
+    }
+
+    function pollLiveMotion() {
+        if (!historyError && day === midnight(Date.now(), 0) && !historyToken) {
+            getAlerts(false, true);
+            return;
+        }
+        if (livePollToken || !order.length)
+            return;
+        const end = Date.now();
+        livePollToken = ++serial;
+        send({op: "motion", token: livePollToken, begin: end - 20000, end: end});
+    }
+
+    // Only fetch extra metadata if the paged drawer doesn't cover this
+    // part of the day. Share a bounded window across the whole grid.
+    readonly property double oldestLog: historyRows.reduce((t, e) => Math.min(t, e.start), historyEnd)
+    function loadPlaybackMotion() {
+        if (motionToken || historyToken || !historyMore || historyError || !start || !order.length)
+            return;
+        const tile = tiles.itemAt(active);
+        const stamp = pausedAt || (tile?.hasFrame && !tile.liveSession ? tile.frameStamp : 0) || position;
+        if (stamp >= oldestLog + 5000)
+            return;
+        if (motionWindow && stamp >= motionWindow.begin + 5000 && stamp <= motionWindow.end) {
+            // Refresh near the boundary, except while paused or at the live edge.
+            if (pausedAt || stamp < motionWindow.end - 5000 || motionWindow.end > Date.now() - 10000)
+                return;
+        }
+        motionToken = ++serial;
+        send({op: "motion", token: motionToken, begin: stamp - 15000,
+              end: Math.min(Date.now(), stamp + 90000)});
+    }
+
+    function readMotion(e) {
+        if (!connected)
+            return;
+        if (e.token === livePollToken) {
+            livePollToken = 0;
+            if (!e.error)
+                noteLiveMotion(e.entries, Date.now());
+        } else if (e.token === motionToken) {
+            motionToken = 0;
+            motionDelay.interval = e.error ? 10000 : 1000;
+            if (!e.error)
+                motionWindow = e;
+        }
+    }
+
+    Timer {
+        id: motionDelay
+        interval: 1000
+        repeat: true
+        running: connected && !!start && historyMore && !historyError && order.length > 0
+        onTriggered: loadPlaybackMotion()
+    }
+
+    // Merge overlapping log markers and recording ranges once per metadata
+    // update. Per-frame checks only search the current camera's intervals.
+    function intervals(rows) {
+        const byCamera = new Map();
+        for (const row of rows) {
+            if (!row.event || row.motion === false || !row.id || !(row.end > row.start))
+                continue;
+            if (!byCamera.has(row.id))
+                byCamera.set(row.id, []);
+            byCamera.get(row.id).push({start: row.start, end: row.end});
+        }
+        for (const list of byCamera.values()) {
+            list.sort((a, b) => a.start - b.start);
+            let prev = null;
+            let count = 0;
+            for (const row of list) {
+                if (prev && prev.end >= row.start)
+                    prev.end = Math.max(prev.end, row.end);
+                else
+                    list[count++] = prev = row;
+            }
+            list.length = count;
+        }
+        return byCamera;
+    }
+    function inInterval(list, stamp) {
+        if (!list || !stamp)
+            return false;
+        let lo = 0, hi = list.length;
+        while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            if (list[mid].start <= stamp)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+        return lo > 0 && stamp < list[lo - 1].end;
+    }
+    readonly property var playbackAlarms: start ? intervals(timelineRows.concat(motionWindow?.entries || [])) : new Map()
+    readonly property var indexedLive: {
+        const cutoff = Date.now() - 6000;
+        return intervals(indexEntries.filter(e => e.event && e.start >= cutoff).map(e => ({
+            event: true, id: e.id, start: e.start, end: e.start + 6000, motion: e.motion
+        })));
+    }
     // When log access is denied, use the recorder's alarm intervals directly.
     readonly property var recordedAlarms: historyError && currentCoverage?.ranges ?
         currentCoverage.ranges.filter(r => r.event).map(r => Object.assign({}, r, {
@@ -440,8 +563,11 @@ ApplicationWindow {
         cancelPreview();
         alarmCursor = ({
         });
-        lastAlarm = ({
-        });
+        if (motionToken)
+            send({op: "stop", token: motionToken});
+        motionToken = 0;
+        motionWindow = null;
+        motionDelay.interval = 1000;
         getAlerts(false);
     }
 
@@ -504,6 +630,8 @@ ApplicationWindow {
         let fresh = e.entries.filter((row) => {
             return !known.has(row.key);
         });
+        if (e.type === "alerts" && day === midnight(Date.now(), 0))
+            noteLiveMotion(fresh, Date.now());
         if (historyRefresh && e.type === "alerts" && fresh.length) {
             // If a whole page arrived between polls, start a new page window
             // so "Load older" can reach the intervening records.
@@ -511,12 +639,6 @@ ApplicationWindow {
                 getAlerts(false);
                 return ;
             }
-            let seen = Object.assign({
-            }, lastAlarm);
-            for (let row of fresh) if (row.start >= Date.now() - 20000) {
-                seen[row.id] = Date.now();
-            }
-            lastAlarm = seen;
         }
         if (fresh.length)
             historyRows = historyRows.concat(fresh);
@@ -946,6 +1068,50 @@ ApplicationWindow {
         }
     }
 
+    function inspectLive(index) {
+        if (!start || !order.includes(index))
+            return;
+        const current = tiles.itemAt(active);
+        const shown = current?.hasFrame && !current.liveSession ? backend.frameTime(current.token) : 0;
+        const stamp = pausedAt || (shown >= day && shown < nextDay ? shown : Math.min(position, nextDay - 1));
+        returnPoint = {stamp: stamp, paused: !!pausedAt, active: active,
+                       viewStart: bar.viewStart, span: bar.span, markIn: markIn, markOut: markOut};
+        active = index;
+        seek(0);
+        markIn = markOut = 0;
+        bar.resetView();
+    }
+
+    function returnToPlayback() {
+        const saved = returnPoint;
+        if (!saved)
+            return;
+        returnPoint = null;
+        if (solo < 0 && order.includes(saved.active))
+            active = saved.active;
+        day = midnight(saved.stamp, 0);
+        seek(saved.stamp);
+        bar.viewStart = saved.viewStart;
+        bar.span = saved.span;
+        markIn = saved.markIn;
+        markOut = saved.markOut;
+        bar.requestPaint();
+        if (saved.paused) {
+            // Detach live sinks before requesting the saved still on each
+            // camera. The revision timer will use the paused step path.
+            pausedAt = saved.stamp;
+            for (const i of order) {
+                const tile = tiles.itemAt(i);
+                if (tile?.watching) {
+                    tile.stop();
+                    tile.liveSession = false;
+                    tile.mode = "";
+                    tile.status = "Connecting…";
+                }
+            }
+        }
+    }
+
     function seek(t, seamless = false) {
         if (t > Date.now()) {
             toast("Choose a time in the past");
@@ -955,6 +1121,8 @@ ApplicationWindow {
             for (let i of order)
                 tiles.itemAt(i)?.cancelStep();
         }
+        if (t && !seamless)
+            returnPoint = null;
         pausedAt = 0;
         pendingSteps = 0;
         start = Math.floor(t);
@@ -1103,6 +1271,8 @@ ApplicationWindow {
     font.family: "Inter"
     font.pixelSize: 14
     onGridKeyChanged: {
+        if (!order.length)
+            returnPoint = null;
         stopScan();
         checkedDays = [];
         if (dates.visible)
@@ -1137,10 +1307,11 @@ ApplicationWindow {
 
     Timer {
         interval: 10000
-        running: connected && !historyError && (cameras.length > 0 || drawer === "Alerts")
-                 && day === midnight(now, 0) && host.text !== "demo.invalid"
+        running: connected && (cameras.length > 0 || drawer === "Alerts") &&
+                 (!historyError || (order.length > 0 && historyError !== "Surveillance logs are unavailable for this account.")) &&
+                 host.text !== "demo.invalid"
         repeat: true
-        onTriggered: getAlerts(false, true)
+        onTriggered: pollLiveMotion()
     }
 
     Dialog {
@@ -1257,6 +1428,7 @@ ApplicationWindow {
                 emptyLocal = e.emptyLocal;
                 if (emptyLocal)
                     notify("Check the local camera list and reconnect.", true, "Login");
+                signedInAt = Date.now();
                 sessionToken = ++serial;
                 timelineUnavailable = false;
                 retryTimelineAt = 0;
@@ -1296,6 +1468,9 @@ ApplicationWindow {
                 if (connected && e.token === sessionToken)
                     indexEntries = e.entries;
 
+                break;
+            case "motion":
+                readMotion(e);
                 break;
             case "alarm":
             case "alerts":
@@ -1700,6 +1875,23 @@ ApplicationWindow {
         parent: app.contentItem
     }
 
+    component AlarmOutline: Rectangle {
+        id: outline
+        property int beat: 320
+        property bool pulse: true
+        anchors.fill: parent
+        color: "transparent"
+        radius: Math.max(3, 8 - anchors.margins)
+        border.width: 3
+        SequentialAnimation {
+            running: outline.visible && outline.pulse && app.animations
+            loops: Animation.Infinite
+            onStopped: outline.opacity = 1
+            NumberAnimation { target: outline; property: "opacity"; from: 1; to: 0.32; duration: outline.beat }
+            NumberAnimation { target: outline; property: "opacity"; to: 1; duration: outline.beat }
+        }
+    }
+
     component FeedAction: MenuItem {
         id: entry
         hoverEnabled: true
@@ -1867,8 +2059,8 @@ ApplicationWindow {
                     enabled: !emptyLocal
                     primary: drawer === "Alerts"
                     onClicked: drawer = primary ? "" : "Alerts"
-                    readonly property bool ringing: tiles.count > 0 && order.some(i => tiles.itemAt(i)?.alert)
-                    iconColor: primary ? app.accentContrast : ringing ? app.alarm : app.ink
+                    readonly property bool ringing: tiles.count > 0 && order.some(i => tiles.itemAt(i)?.liveAlarm)
+                    iconColor: ringing ? app.liveRed : primary ? app.accentContrast : app.ink
                     drawIcon: c => {
                         c.moveTo(5, 17);
                         c.lineTo(5, 13);
@@ -1978,6 +2170,9 @@ ApplicationWindow {
                         drawer = "";
                         notice = "";
                         healthToken = 0;
+                        livePollToken = 0;
+                        lastAlarm = ({});
+                        returnPoint = null;
                         snapshotTarget = null;
                         cameras = [];
                         emptyLocal = false;
@@ -2412,9 +2607,10 @@ ApplicationWindow {
                         const preferSub = qualityPreference === "sub" || (qualityPreference === "auto" && small);
                         return modelData.streams !== 1 && preferSub ? "autoSub" : "high";
                     }
-                    property bool alert: !start && (now - (lastAlarm[modelData.id] || 0) < 6000 || indexEntries.some((e) => {
-                        return e.id === modelData.id && e.event && e.start <= now && now - e.start < 6000;
-                    }))
+                    readonly property bool liveAlarm: slot >= 0 && (now < (lastAlarm[modelData.id]?.until || 0) ||
+                        app.inInterval(app.indexedLive.get(modelData.id), now))
+                    readonly property bool recordedAlarm: visible && !!app.start && hasFrame &&
+                        (!liveSession || !!app.pausedAt) && app.inInterval(app.playbackAlarms.get(modelData.id), frameStamp)
 
                     function freeze() {
                         restart.stop();
@@ -2709,30 +2905,25 @@ ApplicationWindow {
                         horizontalAlignment: Text.AlignHCenter
                     }
 
+                    AlarmOutline {
+                        visible: tile.liveAlarm
+                        border.color: app.liveRed
+                    }
+                    AlarmOutline {
+                        visible: tile.recordedAlarm
+                        anchors.margins: tile.liveAlarm ? 4 : 0
+                        border.color: app.replayOrange
+                        beat: 800
+                        pulse: !app.pausedAt
+                    }
                     Rectangle {
                         anchors.fill: parent
-                        radius: 8
+                        anchors.margins: (tile.liveAlarm ? 4 : 0) + (tile.recordedAlarm ? 4 : 0)
+                        radius: Math.max(2, 8 - anchors.margins)
                         color: "transparent"
+                        visible: active === index || !(tile.liveAlarm || tile.recordedAlarm)
                         border.width: 2
-                        border.color: tile.alert ? alarm : active === index ? accent : line
-
-                        SequentialAnimation on opacity {
-                            running: tile.alert
-                            loops: Animation.Infinite
-                            onStopped: parent.opacity = 1
-
-                            NumberAnimation {
-                                to: 0.22
-                                duration: 320
-                            }
-
-                            NumberAnimation {
-                                to: 1
-                                duration: 320
-                            }
-
-                        }
-
+                        border.color: active === index ? accent : line
                     }
 
                     Rectangle {
@@ -2859,6 +3050,27 @@ ApplicationWindow {
                             feedMenu.camera = tile;
                             feedMenu.popup(mapToItem(app.contentItem, m.x, m.y));
                         }
+                    }
+
+                    Action {
+                        objectName: "liveAlarmBadge"
+                        visible: tile.liveAlarm && !!app.start
+                        anchors.left: parent.left
+                        anchors.bottom: parent.bottom
+                        anchors.margins: 12
+                        implicitHeight: 30
+                        text: app.t("● LIVE")
+                        Accessible.name: app.t("Watch live motion on %1").arg(tile.modelData.name)
+                        ToolTip.text: Accessible.name
+                        ToolTip.visible: hovered
+                        contentItem: Txt {
+                            text: parent.text
+                            font.pixelSize: 13
+                            font.weight: Font.Bold
+                            color: "white"
+                        }
+                        background: Rectangle { radius: 7; color: parent.hovered ? "#dd233c" : "#b70f2b" }
+                        onClicked: app.inspectLive(tile.index)
                     }
 
                     Loader {
@@ -3055,6 +3267,36 @@ ApplicationWindow {
                 anchors.horizontalCenterOffset: fullReview.width / 2 + 63
                 text: app.t("●  Live")
                 onClicked: app.seek(0)
+            }
+        }
+
+        Rectangle {
+            id: returnPanel
+            visible: connected && !!app.returnPoint
+            z: 3
+            width: returnRow.implicitWidth + 10
+            height: 44
+            radius: 10
+            color: app.panel
+            border.color: app.line
+            x: (solo >= 0 ? scene.width / 2 : wall.x + wall.width / 2) - width / 2
+            y: (solo >= 0 ? scene.height - 84 : wall.y + wall.height - 12) - height
+            Row {
+                id: returnRow
+                anchors.centerIn: parent
+                spacing: 4
+                Action {
+                    id: returnButton
+                    text: app.t("Return to playback") + "  " + app.time(app.returnPoint?.stamp || 0)
+                    primary: true
+                    onClicked: app.returnToPlayback()
+                }
+                Action {
+                    text: "×"
+                    Accessible.name: app.t("Dismiss return to playback")
+                    flatStyle: true
+                    onClicked: app.returnPoint = null
+                }
             }
         }
 
@@ -4159,7 +4401,8 @@ ApplicationWindow {
             visible: !!notice && !app.readingNotifications
             z: 3
             anchors.horizontalCenter: parent.horizontalCenter
-            y: peek.visible ? peek.y - height - 8 : app.height - 225
+            y: peek.visible ? peek.y - height - 8 : returnPanel.visible && solo < 0 ?
+                returnPanel.y - height - 8 : app.height - 225
             width: Math.min(scene.width - 48, message.implicitWidth + 28)
             height: Math.max(40, message.contentHeight + 20)
             radius: 8

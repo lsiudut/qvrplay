@@ -70,6 +70,8 @@
     Timer {
         property int stage: -3
         property int qualityStep: 0
+        property int alarmStep: 0
+        property double alarmStamp: 0
         property int zoomToken: 0
         property int peerToken: 0
         property double peerStamp: 0
@@ -668,6 +670,9 @@
                 pointerEvents.keyClick(Qt.Key_Space, Qt.NoModifier, 1);
                 beforeStep = pausedAt;
                 check(beforeStep > 0, "Pause on displayed frame");
+                historyRows = [{id: id, start: pausedAt, end: pausedAt + 100, event: true, motion: true}];
+                checkedDays = [];
+                check(tiles.itemAt(1).recordedAlarm, "Paused at recorded motion");
                 snapshotDir = "";
                 snapshot(1);
                 order = [1, 2]; // cold camera needs a recording lookup while paused
@@ -680,6 +685,7 @@
             }
             if (stage === 22) {
                 check(!stepJob && pausedAt === beforeStep - 100, "Previous presentation frame");
+                check(!tiles.itemAt(1).recordedAlarm, "Previous frame clears recorded motion");
                 check(firstSnapshot.enterPath(dir), "Type a hidden snapshot folder");
                 check(snapshotDir === dir, "Remember first folder");
                 app.requestActivate(); // No window manager in the offscreen test.
@@ -687,6 +693,7 @@
             }
             if (stage === 23) {
                 check(!stepJob && pausedAt === beforeStep, "Next presentation frame");
+                check(tiles.itemAt(1).recordedAlarm, "Step forward restores recorded motion");
                 snapshot(1);
                 for (let i = 0; i < 9; i++) stepFrame(-1);
                 interval = 1100;
@@ -715,7 +722,71 @@
                 check(beforeStep > 0, "Next pauses playing recording");
             }
             if (stage === 26) {
-                check(pausedAt === beforeStep + 100 && !stepJob, "Next from playing recording");
+                const peer = tiles.itemAt(2);
+                if (alarmStep === 0) {
+                    check(pausedAt === beforeStep + 100 && !stepJob, "Next from playing recording");
+                    check(!tiles.itemAt(1).recordedAlarm, "Alarm interval excludes its end");
+                    alarmStamp = pausedAt;
+                    const id = peer.modelData.id;
+                    const hit = {id: id, motion: true, start: Date.now()};
+                    const count = notifications.length;
+                    const rows = historyRows;
+                    historyRows = [{id: id, start: pausedAt, end: pausedAt + 5000, motion: false, event: true}];
+                    check(!peer.recordedAlarm, "Motion stop does not highlight replay");
+                    motionToken = ++serial;
+                    readMotion({token: motionToken, begin: pausedAt - 10000, end: pausedAt + 10000,
+                        entries: [{id: id, start: pausedAt - 100, end: pausedAt + 5000, motion: true, event: true}]});
+                    check(peer.recordedAlarm && notifications.length === count, "Replay motion without a notification");
+                    livePollToken = ++serial;
+                    readMotion({token: livePollToken, entries: [hit]});
+                    const until = lastAlarm[id].until;
+                    noteLiveMotion([hit, {id: id, motion: false, start: hit.start + 1}], hit.start + 3000);
+                    check(lastAlarm[id].until === until, "Duplicate events and stops cannot renew a live alarm");
+                    check(peer.liveAlarm && peer.recordedAlarm && alertsButton.ringing && historyRows.length === 1,
+                          "Live alarm during older replay leaves drawer untouched");
+                    historyRows = rows;
+                    markIn = pausedAt;
+                    markOut = pausedAt + 5000;
+                    bar.span = 120000;
+                    scene.grabToImage(image => {
+                        check(image.saveToFile(dir + "/both-alarms.png"), "Concurrent alarms screenshot");
+                        const badge = peer.children.find(c => c.objectName === "liveAlarmBadge");
+                        check(badge.visible, "Clickable live badge on replay");
+                        pointerEvents.mouseClick(badge, 15, 15, Qt.LeftButton, Qt.NoModifier, 1);
+                    });
+                    alarmStep++;
+                    return;
+                }
+                if (alarmStep === 1) {
+                    check(!app.start && !pausedAt && active === 2 && returnPanel.visible && peer.liveAlarm &&
+                          !peer.recordedAlarm && peer.hasFrame && peer.liveSession, "Inspect live while preserving the previous position");
+                    returnButton.clicked();
+                    check(pausedAt === alarmStamp && active === 1 && day === midnight(alarmStamp, 0) &&
+                          bar.span === 120000 && markIn === alarmStamp && !returnPoint, "Restore paused review context");
+                    alarmStep++;
+                    return;
+                }
+                if (alarmStep === 2) {
+                    check(backend.frameTime(peer.token) === alarmStamp && backend.frameTime(tiles.itemAt(1).token) === alarmStamp,
+                          "Restore synchronized paused frames");
+                    pause();
+                    alarmStep++;
+                    return;
+                }
+                if (alarmStep === 3) {
+                    alarmStamp = backend.frameTime(tiles.itemAt(1).token);
+                    inspectLive(2);
+                    check(!returnPoint.paused && returnPoint.stamp === alarmStamp, "Remember the displayed replay frame");
+                    alarmStep++;
+                    return;
+                }
+                if (alarmStep === 4) {
+                    returnButton.clicked();
+                    check(!pausedAt && app.start === alarmStamp, "Return to running replay");
+                    alarmStep++;
+                    return;
+                }
+                check(backend.frameTime(peer.token) > alarmStamp && !peer.liveSession, "Replay advances after returning");
                 seek(0);
             }
             if (stage === 27) {
