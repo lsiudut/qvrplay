@@ -1702,22 +1702,47 @@ ApplicationWindow {
 
     component FeedAction: MenuItem {
         id: entry
+        hoverEnabled: true
         property color tint: app.ink
+        property bool selected: false
         implicitHeight: 34
         contentItem: Txt {
             text: entry.text
             leftPadding: 8
-            color: entry.tint
+            color: entry.selected ? app.accentInk : entry.tint
+            font.weight: entry.selected ? Font.DemiBold : Font.Normal
+            Txt {
+                anchors.right: parent.right
+                anchors.rightMargin: 8
+                anchors.verticalCenter: parent.verticalCenter
+                visible: entry.selected
+                text: "✓"
+                color: app.accentInk
+            }
             opacity: entry.enabled ? 1 : 0.45
         }
         background: Rectangle {
             radius: 6
-            color: entry.highlighted ? app.hoveredFill : "transparent"
+            color: entry.selected ? app.selectedFill : entry.highlighted ? app.hoveredFill : "transparent"
         }
+    }
+
+    component QualityChoice: FeedAction {
+        required property string preference
+        enabled: !!feedMenu.camera?.canChooseQuality
+        selected: enabled && feedMenu.camera?.qualityPreference === preference
+        Accessible.checkable: true
+        Accessible.checked: selected
+        onTriggered: feedMenu.camera.qualityPreference = preference
     }
 
     Menu {
         id: feedMenu
+        cascade: true
+        delegate: FeedAction {
+            enabled: !!feedMenu.camera?.canChooseQuality
+            palette.windowText: enabled ? app.ink : app.muted
+        }
         parent: app.contentItem
         property var camera: null
         width: 224
@@ -1744,10 +1769,18 @@ ApplicationWindow {
             text: app.t(app.solo >= 0 ? "Exit full screen" : "Full screen")
             onTriggered: app.fullscreen(feedMenu.camera.index)
         }
-        FeedAction {
-            enabled: !!feedMenu.camera?.canChooseSub
-            text: app.t(feedMenu.camera?.preferSub ? "Automatic quality" : "Prefer substream")
-            onTriggered: feedMenu.camera.preferSub = !feedMenu.camera.preferSub
+        Menu {
+            id: qualityMenu
+            title: app.t("Quality")
+            enabled: !!feedMenu.camera?.canChooseQuality
+            width: 238
+            padding: 5
+            margins: 6
+            background: Rectangle { radius: 10; color: app.panel; border.color: app.line }
+
+            QualityChoice { preference: "main"; text: app.t("Prefer main stream") }
+            QualityChoice { preference: "sub"; text: app.t("Prefer substream") }
+            QualityChoice { preference: "auto"; text: app.t("Auto") }
         }
         FeedAction {
             text: app.t("Save snapshot")
@@ -2367,8 +2400,8 @@ ApplicationWindow {
                         zoom = next;
                         centerOn(cx, cy);
                     }
-                    property bool preferSub: false
-                    readonly property bool canChooseSub: !app.start && app.liveQuality === "auto" && modelData.streams > 1
+                    property string qualityPreference: "auto"
+                    readonly property bool canChooseQuality: !app.start && app.liveQuality === "auto" && modelData.streams !== 1
                     readonly property string quality: {
                         if (app.liveQuality !== "auto")
                             return app.liveQuality;
@@ -2376,7 +2409,8 @@ ApplicationWindow {
                             return requestedQuality;
                         const small = width * zoom * Screen.devicePixelRatio < 850 &&
                                       height * zoom * Screen.devicePixelRatio < 600;
-                        return modelData.streams !== 1 && (preferSub || small) ? "autoSub" : "high";
+                        const preferSub = qualityPreference === "sub" || (qualityPreference === "auto" && small);
+                        return modelData.streams !== 1 && preferSub ? "autoSub" : "high";
                     }
                     property bool alert: !start && (now - (lastAlarm[modelData.id] || 0) < 6000 || indexEntries.some((e) => {
                         return e.id === modelData.id && e.event && e.start <= now && now - e.start < 6000;
@@ -2577,7 +2611,6 @@ ApplicationWindow {
                     }
 
                     Connections {
-                        function onLiveQualityChanged() { tile.preferSub = false }
                         function onRevisionChanged() {
                             if (tile.watching)
                                 restart.restart();
@@ -2973,10 +3006,10 @@ ApplicationWindow {
                                 text: app.t("Video delayed · Check connection")
                             }
                             Action {
-                                visible: tile.canChooseSub && tile.requestedQuality === "high"
+                                visible: tile.canChooseQuality && tile.modelData.streams > 1 && tile.requestedQuality === "high"
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 text: app.t("Prefer substream")
-                                onClicked: tile.preferSub = true
+                                onClicked: tile.qualityPreference = "sub"
                             }
                         }
                     }

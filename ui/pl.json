@@ -1,7 +1,8 @@
 {
     "Active camera audio": "Dźwięk aktywnej kamery",
     "Video delayed · Check connection": "Opóźniony obraz · Sprawdź połączenie",
-    "Automatic quality": "Automatyczna jakość",
+    "Quality": "Jakość",
+    "Prefer main stream": "Preferuj główny strumień",
     "Prefer substream": "Preferuj podstrumień",
     "Notifications": "Powiadomienia",
     "New notifications": "Nowe powiadomienia",

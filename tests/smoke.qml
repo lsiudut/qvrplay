@@ -69,6 +69,7 @@
 
     Timer {
         property int stage: -3
+        property int qualityStep: 0
         property int zoomToken: 0
         property int peerToken: 0
         property double peerStamp: 0
@@ -347,6 +348,37 @@
                 return;
             }
             check(connected && tiles.count === 4 && !loginWindow.visible, "Login");
+            if (stage === 0 && qualityStep < 4) {
+                const tile = tiles.itemAt(0);
+                if (qualityStep === 0) {
+                    pointerEvents.mouseClick(tile, tile.width / 2, tile.height / 2, Qt.RightButton, Qt.NoModifier, 1);
+                    interval = 250;
+                } else if (qualityStep === 1) {
+                    const entry = findControl(feedMenu, "Quality");
+                    check(entry.enabled, "Quality submenu enabled");
+                    check(pointerEvents.mouseMove(entry, 50, 16, 1, Qt.NoButton, Qt.NoModifier), "Hover quality entry");
+                    interval = 700;
+                } else if (qualityStep === 2) {
+                    check(qualityMenu.opened && findControl(qualityMenu, "Auto").selected, "Hover shows current quality");
+                    clickControl(qualityMenu, "Prefer main stream");
+                    check(tile.quality === "high" && tiles.itemAt(1).quality === "autoSub", "Only one camera prefers main");
+                    interval = 1000;
+                } else {
+                    check(tile.mode.startsWith("Main"), "Main stream in a small tile");
+                    tile.qualityPreference = "sub";
+                    check(tile.quality === "autoSub", "Prefer substream");
+                    app.liveQuality = "high";
+                    check(!findControl(feedMenu, "Quality").enabled && !qualityMenu.enabled, "High disables submenu");
+                    app.liveQuality = "sub";
+                    check(!findControl(feedMenu, "Quality").enabled && !qualityMenu.enabled, "Sub disables submenu");
+                    app.liveQuality = "auto";
+                    check(tile.qualityPreference === "sub", "Restored camera preference");
+                    tile.qualityPreference = "auto";
+                    interval = 1700;
+                }
+                qualityStep++;
+                return;
+            }
             if (stage === 0 || stage === 2) {
                 for (let i = 0; i < tiles.count; i++) {
                     let tile = tiles.itemAt(i);
