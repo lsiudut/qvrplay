@@ -393,6 +393,13 @@
             }
             if (stage === 0) {
                 checkHeaderButtons();
+                const stats = resourceButton.sample;
+                check(stats.idle != null && stats.idle >= 0 && stats.idle <= 100 &&
+                      stats.cpu != null && stats.cpu >= 0 && stats.cpu <= 100 &&
+                      stats.resident > 0 && stats.available > 0 && stats.available <= stats.total,
+                      "Desktop CPU and memory samples");
+                check(!resourceButton.checked && resourceButton.cpu === stats.idle &&
+                      resourceButton.ram === stats.available, "Default to available resources");
                 checkHealth();
                 check(app.animations && app.showTimestamp && !app.showBitrate &&
                       tiles.itemAt(0).frameStamp > 0, "Default video overlays");
@@ -531,6 +538,17 @@
                 check(sawExpansion && sawRetraction && wall.expansion === 0 &&
                       tiles.itemAt(0).x === 3 && tiles.itemAt(0).y === wall.ch + 3,
                       "Animate both ways and restore the reordered grid slot");
+                if (app.width !== app.minimumWidth) {
+                    app.width = app.minimumWidth;
+                    pointerEvents.mouseClick(resourceButton, 15, 15, Qt.LeftButton, Qt.NoModifier, 1);
+                    return;
+                }
+                check(resourceButton.checked && resourceButton.cpu === resourceButton.sample.cpu &&
+                      resourceButton.ram === resourceButton.sample.resident, "Application resource usage");
+                check(cameraCount.visible && hostCaption.mapToItem(head, hostCaption.width, 0).x < cameraCount.x &&
+                      cameraCount.x + cameraCount.width < headerActions.x, "Compact header fits");
+                pointerEvents.mouseClick(resourceButton, 15, 15, Qt.LeftButton, Qt.NoModifier, 1);
+                check(!resourceButton.checked, "Restore system resources");
                 app.width = 1160;
                 app.height = 700;
             }

@@ -9,10 +9,17 @@ use std::{
         unix::net::UnixStream,
     },
     process::{Child, Command, Stdio},
+    sync::atomic::{AtomicU32, Ordering},
     time::{Duration, Instant},
 };
 
 pub(crate) const ARG: &str = "--migraphx-worker";
+
+static WORKER_PID: AtomicU32 = AtomicU32::new(0);
+
+pub(crate) fn worker_pid() -> u32 {
+    WORKER_PID.load(Ordering::Relaxed)
+}
 
 pub(super) struct Worker {
     child: Child,
@@ -29,6 +36,8 @@ impl Drop for Worker {
                 self.started.elapsed().as_millis()
             );
         }
+        let _ =
+            WORKER_PID.compare_exchange(self.child.id(), 0, Ordering::Relaxed, Ordering::Relaxed);
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -88,6 +97,7 @@ impl Worker {
         };
         send(&mut worker.socket, path.as_bytes())?;
         worker.socket.set_nonblocking(true)?;
+        WORKER_PID.store(worker.child.id(), Ordering::Relaxed);
         trace!("MIGraphX worker started");
         Ok(worker)
     }

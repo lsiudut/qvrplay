@@ -1349,6 +1349,9 @@ ApplicationWindow {
         function onEventReady(data) {
             let e = JSON.parse(data);
             switch (e.type) {
+            case "resources":
+                resourceButton.sample = e;
+                break;
             case "settings":
                 buildVersion = e.version;
                 snapshotDir = e.general.snapshot_dir;
@@ -2037,12 +2040,21 @@ ApplicationWindow {
                 }
 
                 Caption {
+                    id: hostCaption
                     text: host.text === "demo.invalid" ? app.t("Offline demo") : host.text
                     height: 30
                     elide: Text.ElideRight
-                    width: Math.min(200, Math.max(0, headerActions.x - 245))
+                    width: Math.min(200, Math.max(0, cameraCount.x - 225))
                 }
 
+            }
+
+            Caption {
+                id: cameraCount
+                anchors.verticalCenter: parent.verticalCenter
+                x: Math.min((head.width - width) / 2, headerActions.x - width - 18)
+                text: head.width < 1100 ? order.length + " / " + cameras.length
+                                        : app.t("%1 viewing    /    %2 cameras").arg(order.length).arg(cameras.length)
             }
 
             Row {
@@ -2053,10 +2065,61 @@ ApplicationWindow {
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 12
 
-                Caption {
-                    height: 36
-                    visible: app.width >= 1210
-                    text: app.t("%1 viewing    /    %2 cameras").arg(order.length).arg(cameras.length)
+                Action {
+                    id: resourceButton
+                    property var sample: ({})
+                    readonly property var cpu: checked ? sample.cpu : sample.idle
+                    readonly property var ram: checked ? sample.resident : sample.available
+                    checkable: true
+                    implicitWidth: 288
+                    implicitHeight: 36
+                    padding: 0
+                    leftPadding: 0
+                    rightPadding: 0
+                    text: checked ? "QVR Play" : app.t("Available")
+                    Accessible.name: text + "  " + cpuMeter.text + "  " + ramMeter.text
+                    ToolTip.visible: hovered && !pressed
+                    ToolTip.delay: 450
+                    ToolTip.text: checked ? app.t("QVR Play CPU and resident RAM. Click for system availability.")
+                                          : app.t("Idle CPU across all cores and available RAM. Click for QVR Play usage.")
+
+                    function memory(bytes) {
+                        if (bytes == null)
+                            return "—";
+                        const mib = bytes / 1048576;
+                        return mib < 1024 ? Math.round(mib) + " MiB" : (mib / 1024).toLocaleString(app.calendarLocale, "f", 1) + " GiB";
+                    }
+
+                    Timer {
+                        interval: 1000
+                        triggeredOnStart: true
+                        repeat: true
+                        running: head.visible && app.visible && app.visibility !== Window.Minimized
+                        onTriggered: app.send({op: "resources"})
+                    }
+
+                    contentItem: Row {
+                        spacing: 12
+                        Caption {
+                            width: 84
+                            height: 36
+                            horizontalAlignment: Text.AlignHCenter
+                            color: app.accentInk
+                            text: resourceButton.text
+                        }
+                        Meter {
+                            id: cpuMeter
+                            width: 70
+                            fraction: resourceButton.cpu == null ? -1 : resourceButton.cpu / 100
+                            text: "CPU " + (fraction < 0 ? "—" : resourceButton.cpu.toLocaleString(app.calendarLocale, "f", resourceButton.checked ? 1 : 0) + "%")
+                        }
+                        Meter {
+                            id: ramMeter
+                            width: 98
+                            fraction: resourceButton.ram == null || !resourceButton.sample.total ? -1 : resourceButton.ram / resourceButton.sample.total
+                            text: "RAM " + resourceButton.memory(resourceButton.ram)
+                        }
+                    }
                 }
 
                 HeaderButton {
@@ -5397,6 +5460,28 @@ ApplicationWindow {
             anchors.fill: parent
             visible: settingsPopup.libraryOpen
             onBack: settingsPopup.libraryOpen = false
+        }
+    }
+
+    component Meter: Caption {
+        required property real fraction
+        height: 36
+        bottomPadding: 5
+        color: app.ink
+        fontSizeMode: Text.HorizontalFit
+        minimumPixelSize: 10
+        Rectangle {
+            y: 27
+            width: parent.width
+            height: 3
+            radius: 1.5
+            color: app.line
+            Rectangle {
+                width: parent.width * Math.max(0, Math.min(1, fraction))
+                height: parent.height
+                radius: parent.radius
+                color: !resourceButton.checked && fraction < 0.1 ? app.alarm : app.accent
+            }
         }
     }
 

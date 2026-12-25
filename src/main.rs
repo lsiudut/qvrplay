@@ -13,6 +13,7 @@ mod mux;
 mod notifications;
 use qvrplay_core as qvr;
 mod recent;
+mod resources;
 mod settings;
 use media::Cancel;
 use qvr::Qvr;
@@ -70,6 +71,10 @@ extern "C" fn request(s: *const c_char) {
     let Ok(m) = serde_json::from_slice::<Value>(unsafe { CStr::from_ptr(s) }.to_bytes()) else {
         return;
     };
+    if m["op"] == "resources" {
+        resources::request();
+        return;
+    }
     if m["op"] == "notification" {
         notifications::record(m);
         return;
