@@ -4,6 +4,7 @@
 #include <atomic>
 #include <memory>
 #include <QClipboard>
+#include <QMimeData>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
@@ -433,6 +434,24 @@ public:
                        .arg(stamp.toString("yyyyMMdd-HHmmss-zzz"));
     return true;
   }
+  Q_INVOKABLE bool copySnapshot() {
+    auto *clipboard = QGuiApplication::clipboard();
+    if (snapshot.isNull() || !clipboard) {
+      snapshot = {};
+      return false;
+    }
+    clipboard->setImage(snapshot);
+    snapshot = {};
+    const auto *data = clipboard->mimeData();
+    return data && data->hasImage();
+  }
+#ifdef QVRPLAY_SMOKE
+  Q_INVOKABLE bool clipboardMatchesFrame(int id) const {
+    const auto sink = sinks.value(id);
+    const auto image = QGuiApplication::clipboard()->image();
+    return sink && !image.isNull() && image == sink->videoFrame().toImage();
+  }
+#endif
   Q_INVOKABLE void discardSnapshot() { snapshot = {}; }
   Q_INVOKABLE void saveSnapshot(const QString &path) {
     if (snapshot.isNull())

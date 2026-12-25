@@ -674,7 +674,13 @@
                 checkedDays = [];
                 check(tiles.itemAt(1).recordedAlarm, "Paused at recorded motion");
                 snapshotDir = "";
-                snapshot(1);
+                const tile = tiles.itemAt(1);
+                const button = tile.children.find(c => c.objectName === "captureButton");
+                pointerEvents.mouseClick(button, 15, 15, Qt.LeftButton, Qt.ControlModifier, 1);
+                check(!snapshotBusy && !snapshotDir && tile.snapshotResult === 1 &&
+                      notice === "Snapshot copied to clipboard" && backend.clipboardMatchesFrame(tile.token),
+                      "Ctrl+click copies the displayed frame without opening a folder picker");
+                pointerEvents.mouseClick(button, 15, 15, Qt.LeftButton, Qt.NoModifier, 1);
                 order = [1, 2]; // cold camera needs a recording lookup while paused
                 interval = 450;
             }

@@ -216,7 +216,7 @@ ApplicationWindow {
             detector.feeds = detector.feeds.filter(i => order.includes(i));
     }
 
-    function snapshot(i) {
+    function snapshot(i, clipboard = false) {
         const tile = tiles.itemAt(i);
         if (snapshotBusy || !tile?.watching)
             return;
@@ -224,6 +224,12 @@ ApplicationWindow {
         if (!tile.hasFrame || !backend.capture(tile.token, i + 1)) {
             tile.snapshotFeedback(false);
             toast("No frame to save", true, "Snapshot");
+            return;
+        }
+        if (clipboard) {
+            const copied = backend.copySnapshot();
+            tile.snapshotFeedback(copied);
+            toast(copied ? "Snapshot copied to clipboard" : "Cannot copy snapshot to clipboard", !copied, "Snapshot");
             return;
         }
         snapshotTarget = tile;
@@ -3146,6 +3152,7 @@ ApplicationWindow {
 
                     Action {
                         id: captureButton
+                        objectName: "captureButton"
                         anchors.right: exitButton.left
                         anchors.rightMargin: 6
                         anchors.top: exitButton.top
@@ -3156,10 +3163,16 @@ ApplicationWindow {
                         rightPadding: 0
                         enabled: tile.hasFrame && !app.snapshotBusy
                         Accessible.name: app.t("Save snapshot")
-                        ToolTip.text: app.t("Save snapshot") + "  (S)"
+                        ToolTip.text: app.t("Save snapshot") + "  (S)\n" + app.t("Ctrl+click to copy to clipboard")
                         ToolTip.visible: hovered
                         ToolTip.delay: 450
                         onClicked: app.snapshot(tile.index)
+                        // Leave ordinary clicks and keyboard activation to the button.
+                        MouseArea {
+                            anchors.fill: parent
+                            onPressed: mouse => mouse.accepted = !!(mouse.modifiers & Qt.ControlModifier)
+                            onClicked: app.snapshot(tile.index, true)
+                        }
                         contentItem: Item {
                             Rectangle {
                                 visible: !tile.snapshotResult
