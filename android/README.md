@@ -6,16 +6,19 @@ Experimental single-camera viewer for ARM64 phones running Android 10 or later. 
 
 Install the debug APK on a test phone with `adb install -r android/build/outputs/apk/debug/qvrplay-debug.apk`. Enter a hostname or IP with an optional HTTPS port. Choose a camera, then try these controls.
 
+- Tap the gear on the login screen, camera list or camera view to enable camera audio, show the time or show the received video bitrate. Changing audio reopens playback. Audio is off by default. G.711, PCM and AAC-LC are supported. Saved clips are silent.
+- A delayed-video warning appears if frames stop or fall behind. Tap **Switch to substream** on a main live feed when a second stream is available.
+- During sign-in, **Cancel** becomes available after three seconds.
 - Tap the bell to review notifications. A red dot marks unread messages. The app keeps the latest 100 entries on the device, groups consecutive repeats and lets you clear the history. It stores message types, times and counts without credentials, camera names or raw recorder responses.
 - Camera previews load when you open the list and refresh every 30 seconds in the foreground. The app fetches at most two thumbnails at a time.
 - Tap an event to start three seconds earlier. Visible rows request thumbnails from the event time. If QVR denies snapshots, the player tries recorded video. **Motion only** hides motion stops and other log entries by default. Switch to **All events** to see unfiltered log messages. Without log permission, the list shows available alarm intervals.
 - Pull down on unzoomed portrait video or tap the camera name to switch cameras. In live view, the picker shows live previews and opens the new camera live. During replay, it pauses at the displayed frame and shows other cameras at that same instant. Switching preserves the replay time and any manual pause. Cameras without previews remain selectable.
-- Swipe the video left or up with two fingers for the next camera, or right or down for the previous one. The list wraps and replay keeps the selected time.
+- Swipe left with one finger on unzoomed video for the next camera, or right for the previous one. The list wraps and replay keeps the selected time.
 - Pinch the video to zoom, drag to pan, or double-tap to reset. Tap **Full screen** to match the screen orientation to the decoded video. **Exit** or Back restores the previous orientation policy.
 - Tap the timeline to seek. Pinch or pan to change its scale. Tap the date to choose a day and enter local time. Type `140520` for `14:05:20` or `1405` for `14:05`. The picker also accepts times with colons. Mint marks recordings and orange marks alarm recordings.
 - **Snap** saves the displayed video surface as a PNG in Pictures/QVR Play. **Save last 30s** remuxes recorded video ending at the displayed time to Movies/QVR Play. Clip boundaries depend on the recorder’s keyframes and recording availability.
 
-The preview uses direct QVR streams. There is no HLS fallback or audio. The live quality switch selects main or substream manually. On recorders without recording intervals, use the date and time picker. Event access depends on recorder permissions. With no visible cameras the Android client currently displays an empty camera list.
+The preview uses direct QVR streams. There is no HLS fallback. The live quality switch selects main or substream manually. On recorders without recording intervals, use the date and time picker. Event access depends on recorder permissions. With no visible cameras the Android client currently displays an empty camera list.
 
 ## Saved logins
 

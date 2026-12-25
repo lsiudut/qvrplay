@@ -12,6 +12,7 @@ ApplicationWindow {
     property bool animations: true
     property bool showTimestamp: true
     property bool showBitrate: false
+    property bool cameraAudio: false
     property string themeName: "dark"
     property string accentName: "green"
     property var previewSettings: null
@@ -44,6 +45,13 @@ ApplicationWindow {
     readonly property color otherRecording: Qt.tint(panel, Qt.alpha(recording, 0.62))
     property bool connected: false
     property bool busy: false
+    property int loginSeconds: 0
+    Timer {
+        interval: 1000
+        repeat: true
+        running: app.busy
+        onTriggered: app.loginSeconds++
+    }
     property string failure: ""
     property var cameras: []
     property bool emptyLocal: false
@@ -64,7 +72,7 @@ ApplicationWindow {
               parallel: parallelRequests, language: language, snapshot_dir: snapshotDir,
               yolo_model: yoloModel, yolo_hardware: yoloHardware, yolo_confidence: yoloConfidence, yolo_classes: yoloClasses,
               theme: themeName, accent: accentName, keep_streams: keepStreams,
-              animations: animations, show_timestamp: showTimestamp, show_bitrate: showBitrate});
+              animations: animations, show_timestamp: showTimestamp, show_bitrate: showBitrate, audio: cameraAudio});
     }
 
     // Both settings windows share a single download. A completed file only
@@ -795,6 +803,7 @@ ApplicationWindow {
         if (busy || !host.text.trim() || !user.text || !password.text)
             return ;
 
+        loginSeconds = 0;
         busy = true;
         failure = "";
         send({
@@ -1176,6 +1185,7 @@ ApplicationWindow {
                 animations = e.general.animations;
                 showTimestamp = e.general.show_timestamp;
                 showBitrate = e.general.show_bitrate;
+                cameraAudio = e.general.audio;
                 themeName = e.general.theme;
                 accentName = e.general.accent;
                 parallelRequests = e.general.parallel;
@@ -1234,6 +1244,10 @@ ApplicationWindow {
                 break;
             case "bookmarkError":
                 toast("Could not read or save bookmarks", true, "Playback");
+                break;
+            case "loginCancelled":
+                busy = false;
+                password.forceActiveFocus();
                 break;
             case "connected":
                 busy = false;
@@ -1659,17 +1673,18 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     Layout.preferredHeight: 36
-                    text: app.message(failure) || (allow.checked ? app.t("Encrypted, but the recorder’s identity isn’t verified. Use only on a trusted network.") : app.t("The recorder must present a trusted certificate."))
+                    text: busy ? app.t("Connecting…") + "  " + loginSeconds + " s" : app.message(failure) || (allow.checked ? app.t("Encrypted, but the recorder’s identity isn’t verified. Use only on a trusted network.") : app.t("The recorder must present a trusted certificate."))
                     color: failure ? alarm : muted
                 }
 
                 Action {
-                    text: busy ? app.t("Connecting…") : app.t("Connect")
-                    primary: true
-                    enabled: !busy && host.text.trim() !== "" && user.text !== "" && password.text !== ""
+                    id: connectAction
+                    text: busy ? app.t("Cancel") : app.t("Connect")
+                    primary: !busy
+                    enabled: busy ? loginSeconds >= 3 : host.text.trim() !== "" && user.text !== "" && password.text !== ""
                     Layout.fillWidth: true
                     implicitHeight: 42
-                    onClicked: login()
+                    onClicked: busy ? send({op: "cancelLogin"}) : login()
                 }
 
             }
@@ -1726,6 +1741,11 @@ ApplicationWindow {
         FeedAction {
             text: app.t(app.solo >= 0 ? "Exit full screen" : "Full screen")
             onTriggered: app.fullscreen(feedMenu.camera.index)
+        }
+        FeedAction {
+            enabled: !!feedMenu.camera?.canChooseSub
+            text: app.t(feedMenu.camera?.preferSub ? "Automatic quality" : "Prefer substream")
+            onTriggered: feedMenu.camera.preferSub = !feedMenu.camera.preferSub
         }
         FeedAction {
             text: app.t("Save snapshot")
@@ -2228,7 +2248,10 @@ ApplicationWindow {
                     }
 
                     onCanDetectChanged: if (!canDetect) clearDetections()
-                    onTokenChanged: if (sampleJob) clearDetections()
+                    onTokenChanged: {
+                        resetMonitor();
+                        if (sampleJob) clearDetections();
+                    }
                     property int snapshotResult: 0
                     function snapshotFeedback(saved) {
                         snapshotResult = saved ? 1 : -1;
@@ -2240,12 +2263,54 @@ ApplicationWindow {
                         onTriggered: tile.snapshotResult = 0
                     }
 
+                    readonly property bool monitoring: watching && visible && !backgroundFeed && token > 0 &&
+                        !app.pausedAt && !stepToken && !replayBlank && (!status || status === "Connecting…")
+                    readonly property int audible: monitoring && app.cameraAudio && app.active === index &&
+                        hasFrame && !status && !delayed ? token : 0
+                    property int listeningTo: 0
+                    onAudibleChanged: {
+                        backend.listen(listeningTo, audible);
+                        listeningTo = audible;
+                    }
+
+                    property double lastFrameAt: 0
+                    property double lastStamp: 0
+                    property double sampleStart: 0
+                    property double sampleBase: 0
+                    property bool delayed: false
+                    function resetMonitor() {
+                        delayed = false;
+                        lastFrameAt = backend.elapsed();
+                        lastStamp = 0;
+                    }
+                    onMonitoringChanged: resetMonitor()
+                    function observeFrame(at, stamp) {
+                        if (!stamp || stamp === lastStamp) {
+                            if (at - lastFrameAt >= (lastStamp ? 4000 : 8000))
+                                delayed = true;
+                            return;
+                        }
+                        if (!lastStamp || at - lastFrameAt >= 4000) {
+                            delayed = false;
+                            sampleStart = at;
+                            sampleBase = stamp;
+                        } else if (at - sampleStart >= 6000) {
+                            const progress = stamp - sampleBase;
+                            delayed = progress > 0 && progress < (at - sampleStart) * 0.7;
+                            sampleStart = at;
+                            sampleBase = stamp;
+                        }
+                        lastStamp = stamp;
+                        lastFrameAt = at;
+                    }
+
                     property double frameStamp: 0
                     property double bitsPerSecond: 0
                     property double measuredAt: 0
                     function updateStats() {
-                        frameStamp = hasFrame && visible && (app.showTimestamp || app.showBitrate)
-                            ? backend.frameTime(token) : 0;
+                        frameStamp = hasFrame && visible ? backend.frameTime(token) : 0;
+                        if (monitoring)
+                            observeFrame(backend.elapsed(), frameStamp);
                         if (!frameStamp || !app.showBitrate) {
                             measuredAt = 0;
                             bitsPerSecond = 0;
@@ -2261,8 +2326,7 @@ ApplicationWindow {
                         interval: 250
                         repeat: true
                         triggeredOnStart: true
-                        running: tile.visible && tile.hasFrame && !app.pausedAt &&
-                                 (app.showTimestamp || app.showBitrate)
+                        running: tile.monitoring
                         onTriggered: tile.updateStats()
                     }
                     Connections {
@@ -2301,7 +2365,10 @@ ApplicationWindow {
                         zoom = next;
                         centerOn(cx, cy);
                     }
-                    property bool sub: backgroundFeed ? requestedSub : modelData.streams !== 1 && width * zoom * Screen.devicePixelRatio < 850 && height * zoom * Screen.devicePixelRatio < 600
+                    property bool preferSub: false
+                    readonly property bool canChooseSub: !app.start && modelData.streams > 1
+                    property bool sub: backgroundFeed ? requestedSub : preferSub ||
+                        (modelData.streams !== 1 && width * zoom * Screen.devicePixelRatio < 850 && height * zoom * Screen.devicePixelRatio < 600)
                     property bool alert: !start && (now - (lastAlarm[modelData.id] || 0) < 6000 || indexEntries.some((e) => {
                         return e.id === modelData.id && e.event && e.start <= now && now - e.start < 6000;
                     }))
@@ -2486,7 +2553,11 @@ ApplicationWindow {
                                 tile.refresh(true);
                         }
                     }
-                    Component.onDestruction: stop()
+                    Component.onDestruction: {
+                        if (listeningTo)
+                            backend.listen(listeningTo, 0);
+                        stop();
+                    }
 
                     Connections {
                         function onRevisionChanged() {
@@ -2578,7 +2649,7 @@ ApplicationWindow {
                     Caption {
                         anchors.centerIn: parent
                         color: "#dce6f3"
-                        text: app.message(tile.status)
+                        text: tile.delayed ? "" : app.message(tile.status)
                         font.pixelSize: tile.replayBlank ? 15 : 12
                         font.weight: tile.replayBlank ? Font.DemiBold : Font.Medium
                         visible: !!text
@@ -2861,6 +2932,35 @@ ApplicationWindow {
                         rightPadding: 9
                         implicitHeight: 29
                         onClicked: solo < 0 ? remove(index) : fullscreen(index)
+                    }
+
+                    Rectangle {
+                        anchors.centerIn: parent
+                        visible: tile.delayed && tile.monitoring
+                        color: "#ec281c12"
+                        border.color: "#ffa95a"
+                        radius: 8
+                        width: Math.min(260, Math.max(0, tile.width - 16))
+                        height: messageColumn.implicitHeight + 16
+                        Column {
+                            id: messageColumn
+                            anchors.centerIn: parent
+                            width: parent.width - 14
+                            spacing: 5
+                            Txt {
+                                width: parent.width
+                                horizontalAlignment: Text.AlignHCenter
+                                wrapMode: Text.WordWrap
+                                color: "#ffa95a"
+                                text: app.t("Video delayed · Check connection")
+                            }
+                            Action {
+                                visible: tile.canChooseSub && !tile.requestedSub
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: app.t("Prefer substream")
+                                onClicked: tile.preferSub = true
+                            }
+                        }
                     }
 
                     Action {
@@ -4360,6 +4460,7 @@ ApplicationWindow {
         property bool animate: true
         property bool timestamp: true
         property bool bitrate: false
+        property bool audio: false
         property string themeChoice: "dark"
         property string accentChoice: "green"
         property string selectedLanguage: "en"
@@ -4372,7 +4473,7 @@ ApplicationWindow {
         readonly property bool dirty: folder !== app.snapshotDir || selectedLanguage !== app.language ||
             gpu !== app.yoloHardware || modelFile !== app.yoloModel || confidence !== app.yoloConfidence || classes.text.trim() !== app.yoloClasses ||
             limit !== app.parallelRequests || hardware !== app.hardwareAcceleration ||
-            animate !== app.animations || timestamp !== app.showTimestamp || bitrate !== app.showBitrate ||
+            audio !== app.cameraAudio || animate !== app.animations || timestamp !== app.showTimestamp || bitrate !== app.showBitrate ||
             keep !== app.keepStreams || themeChoice !== app.themeName || accentChoice !== app.accentName
 
         function openDetection() {
@@ -4388,6 +4489,7 @@ ApplicationWindow {
             app.animations = animate;
             app.showTimestamp = timestamp;
             app.showBitrate = bitrate;
+            app.cameraAudio = audio;
             app.themeName = themeChoice;
             app.accentName = accentChoice;
             app.language = selectedLanguage;
@@ -4433,6 +4535,7 @@ ApplicationWindow {
             animate = app.animations;
             timestamp = app.showTimestamp;
             bitrate = app.showBitrate;
+            audio = app.cameraAudio;
             themeChoice = app.themeName;
             accentChoice = app.accentName;
             settingsTabs.currentIndex = 0;
@@ -4520,6 +4623,20 @@ ApplicationWindow {
                     wrapMode: Text.WordWrap
                     text: app.softwareOnly ? app.t("QVRPLAY_SOFTWARE forces CPU decoding for this session.") :
                           app.t("Use %1 for video decoding when available. Changing this restarts the visible streams.").arg(Qt.platform.os === "windows" ? "D3D11VA" : "VA-API / VDPAU")
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Txt {
+                        text: app.t("Active camera audio")
+                        font.weight: Font.DemiBold
+                        Layout.fillWidth: true
+                    }
+                    SettingSwitch {
+                        Accessible.name: app.t("Active camera audio")
+                        checked: settingsPopup.audio
+                        onToggled: settingsPopup.audio = checked
+                    }
                 }
 
                 RowLayout {

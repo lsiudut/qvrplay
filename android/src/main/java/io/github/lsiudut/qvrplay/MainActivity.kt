@@ -60,15 +60,18 @@ class MainActivity : ComponentActivity() {
                             runCatching { request(JSONObject().put("op", "logout").put("session", key)) }
                         }
                     }
-                    NotificationHost {
-                        Box(Modifier.safeDrawingPadding().fillMaxSize()) {
-                            when {
-                                account == null -> Login { session = it }
-                                selected == null -> {
-                                    BackHandler { disconnect() }
-                                    Cameras(account, foreground, { camera = it }, { disconnect() })
+                    val options = remember { PlaybackOptions(applicationContext) }
+                    CompositionLocalProvider(LocalPlayback provides options) {
+                        NotificationHost {
+                            Box(Modifier.safeDrawingPadding().fillMaxSize()) {
+                                when {
+                                    account == null -> Login { session = it }
+                                    selected == null -> {
+                                        BackHandler { disconnect() }
+                                        Cameras(account, foreground, { camera = it }, { disconnect() })
+                                    }
+                                    else -> Review(account, selected, foreground) { camera = null }
                                 }
-                                else -> Review(account, selected, foreground) { camera = null }
                             }
                         }
                     }
@@ -100,7 +103,21 @@ private fun LoginForm(modifier: Modifier, connected: (JSONObject) -> Unit) {
     val saved = recent?.takeIf { it.encrypted.isNotEmpty() }
     var keep by remember(saved) { mutableStateOf(saved != null) }
     var allow by remember(host, user, recent) { mutableStateOf(recent?.allow == true) }
-    var busy by remember { mutableStateOf(false) }
+    var attempt by remember { mutableLongStateOf(0L) }
+    var saving by remember { mutableStateOf(false) }
+    val busy = attempt != 0L || saving
+    var seconds by remember { mutableIntStateOf(0) }
+    LaunchedEffect(attempt) {
+        while (attempt != 0L) {
+            delay(1000)
+            seconds++
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            if (attempt != 0L) request(JSONObject().put("op", "cancelLogin").put("attempt", attempt))
+        }
+    }
     var error by remember { mutableStateOf("") }
     var about by remember { mutableStateOf(false) }
     if (about) {
@@ -127,9 +144,10 @@ private fun LoginForm(modifier: Modifier, connected: (JSONObject) -> Unit) {
                 Image(painterResource(R.drawable.camera), contentDescription = null,
                     modifier = Modifier.size(36.dp).background(Mint, RoundedCornerShape(9.dp)).scale(1.5f))
                 Spacer(Modifier.width(10.dp))
-                Text("QVR Play", Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium,
+                Text("QVR Play", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, color = Mint)
                 NotificationBell()
+                PlaybackSettings()
                 IconButton(onClick = { about = true }) {
                     Icon(painterResource(R.drawable.info), contentDescription = "About QVR Play")
                 }
@@ -158,32 +176,51 @@ private fun LoginForm(modifier: Modifier, connected: (JSONObject) -> Unit) {
             if (error.isNotEmpty()) Text(error, color = Alarm)
         }
         item {
-            Button(enabled = !busy && host.isNotBlank() && user.isNotBlank() && (password.isNotEmpty() || saved != null),
+            if (saving) Text("Saving preferences…", color = Muted) else if (busy) {
+                Row(field, verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                    Text("Connecting…  $seconds s", Modifier.weight(1f).padding(start = 12.dp))
+                    OutlinedButton(enabled = seconds >= 3, onClick = {
+                        request(JSONObject().put("op", "cancelLogin").put("attempt", attempt))
+                        attempt = 0
+                    }) { Text("Cancel") }
+                }
+            } else Button(enabled = host.isNotBlank() && user.isNotBlank() && (password.isNotEmpty() || saved != null),
                 modifier = field, onClick = {
-                    busy = true
+                    seconds = 0
+                    val key = request(JSONObject().put("op", "beginLogin")).getLong("attempt")
+                    attempt = key
                     error = ""
                     val account = Account(host.trim(), user, allow = allow)
                     scope.launch {
                         try {
-                            val result = withContext(Dispatchers.IO) {
+                            val (result, secret) = withContext(Dispatchers.IO) {
                                 val secret = password.ifEmpty { store.password(checkNotNull(saved)) }
                                 val reply = request(JSONObject().put("op","login").put("host",account.host)
-                                    .put("user",user).put("password",secret).put("allow",account.allow))
-                                runCatching { store.save(account, if (keep) secret else null) }
-                                    .onFailure { reply.put("warning", "Could not update saved credentials") }
-                                reply.put("host", account.host)
+                                    .put("user",account.user).put("password",secret).put("allow",account.allow)
+                                    .put("attempt", key))
+                                reply.put("host", account.host) to secret
                             }
+                            if (key != attempt) return@launch
+                            val rememberSecret = if (keep) secret else null
+                            saving = true
+                            attempt = 0
                             password = ""
+                            withContext(Dispatchers.IO) {
+                                runCatching { store.save(account, rememberSecret) }
+                                    .onFailure { result.put("warning", "Could not update saved credentials") }
+                            }
                             if (result.has("warning")) notifications.post(Notice.Credentials)
                             if (result.getJSONArray("cams").length() == 0) notifications.post(Notice.NoCameras)
                             connected(result)
                         } catch (e: CancellationException) { throw e }
                         catch (e: Exception) {
+                            if (attempt != key) return@launch
                             notifications.post(Notice.SignInFailed)
                             error = e.message ?: "Could not sign in. Try entering the password again."
-                        } finally { busy = false }
+                        } finally { if (attempt == key) attempt = 0 }
                     }
-                }) { Text(if (busy) "Connecting…" else "Connect") }
+                }) { Text("Connect") }
         }
         if (accounts.isNotEmpty()) item { Text("Recent recorders", color = Muted) }
         items(accounts) { a ->
@@ -225,6 +262,7 @@ private fun Cameras(session: JSONObject, foreground: Boolean, select: (JSONObjec
                 Text(session.getString("host"), color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             NotificationBell()
+            PlaybackSettings()
             TextButton(onClick = logout) { Text("Disconnect") }
         }
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {

@@ -15,6 +15,8 @@ use std::{
 };
 
 unsafe extern "C" {
+    fn listening(id: i32) -> bool;
+    fn enqueue_audio(id: i32, stamp: i64, rate: u32, samples: *const i16, count: i32);
     fn create_decoder(id: i32, accelerate: bool, clock: *mut c_void) -> *mut c_void;
     fn jpeg_preview(token: i32, data: *const u8, n: i32) -> bool;
     fn create_preview(token: i32, accelerate: bool, at: i64) -> *mut c_void;
@@ -22,6 +24,18 @@ unsafe extern "C" {
     fn free_decoder(d: *mut c_void);
     fn transport_stream(d: *mut c_void, data: *const u8, n: i32) -> bool;
     fn frame_packet(d: *mut c_void, data: *const u8, n: i32, pts: i64, hevc: bool) -> bool;
+}
+fn play_audio(id: i32, audio: crate::qvr::Audio) {
+    // The bridge copies samples into a bounded queue owned by the active feed.
+    unsafe {
+        enqueue_audio(
+            id,
+            audio.stamp,
+            audio.rate,
+            audio.samples.as_ptr(),
+            audio.samples.len() as i32,
+        )
+    }
 }
 struct Decoder(*mut c_void);
 impl Drop for Decoder {
@@ -302,7 +316,14 @@ pub fn watch(
             if c.cancel.load(Ordering::Relaxed) {
                 return Ok(());
             }
-            let Some(crate::qvr::Frame { stamp, bytes, hevc }) = a.next_frame()? else {
+            let mut output = |chunk: crate::qvr::Audio| {
+                if chunk.stamp >= from {
+                    play_audio(token, chunk);
+                }
+            };
+            let Some(crate::qvr::Frame { stamp, bytes, hevc }) =
+                a.next_with_audio(unsafe { listening(token) }.then_some(&mut output))?
+            else {
                 // With frame threading, FFmpeg may first report a corrupt
                 // final packet when we drain delayed frames.
                 break unsafe { frame_packet(d.0, std::ptr::null(), 0, 0, false) };
@@ -372,7 +393,10 @@ fn direct(q: &Qvr, id: &str, stream: u8, c: &mut Clock) -> Result<()> {
             c.backend.is_some() || began.elapsed() < Duration::from_secs(12),
             "Direct stream timed out before decoding video"
         );
-        let Some(mut f) = packets.read(&mut reader)? else {
+        let mut output = |chunk| play_audio(c.id, chunk);
+        let mut sink =
+            unsafe { listening(c.id) }.then_some(&mut output as &mut dyn FnMut(crate::qvr::Audio));
+        let Some(mut f) = packets.read_with_audio(&mut reader, &mut sink)? else {
             continue;
         };
         // Some live streams use a relative clock. Keep frame deltas while

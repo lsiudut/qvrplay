@@ -161,21 +161,37 @@ private class Decoder(val surface: Surface, val from: Long, val show: (Long, Flo
 // A bounded compressed queue lets the decoder drain even during network stalls.
 // The native reader may still be waiting on HTTPS when its surface disappears.
 @OptIn(ExperimentalCoroutinesApi::class)
-suspend fun play(body: JSONObject, surface: Surface, show: (Long, Float) -> Unit) = coroutineScope {
+internal suspend fun play(body: JSONObject, surface: Surface, meter: StreamMeter, options: PlaybackOptions, show: (Long, Float) -> Unit) = coroutineScope {
     val packets = Channel<Packet>(4)
+    val sound = CameraAudio()
+    val from = body.getLong("start")
     val reader = launch(Dispatchers.IO) {
         try {
-            request(body) { bytes, stamp, hevc ->
-                isActive && packets.trySendBlocking(Packet(bytes, stamp, hevc)).isSuccess
-            }
+            request(body.put("audio", options.audio), object : Consumer {
+                override fun frame(bytes: ByteArray, stamp: Long, hevc: Boolean): Boolean {
+                    meter.received(bytes.size)
+                    return isActive && packets.trySendBlocking(Packet(bytes, stamp, hevc)).isSuccess
+                }
+
+                // Called by the native QVR packet reader for playback only.
+                @Suppress("unused")
+                fun audio(samples: ShortArray, stamp: Long, rate: Int) {
+                    if (isActive) sound.enqueue(samples, stamp, rate)
+                }
+            })
             packets.close()
         } catch (e: Exception) { packets.close(e) }
     }
-    val decoder = Decoder(surface, body.getLong("start"), show)
+    var presented: Long? = null
+    val decoder = Decoder(surface, from) { time, ratio ->
+        presented = time
+        show(time, ratio)
+    }
     try {
         withContext(Dispatchers.IO) {
             while (isActive) {
                 decoder.drain()
+                presented?.let { sound.pump(it, from == 0L) }
                 val next = select<ChannelResult<Packet>?> {
                     packets.onReceiveCatching { it }
                     onTimeout(25) { null }
@@ -191,6 +207,7 @@ suspend fun play(body: JSONObject, surface: Surface, show: (Long, Float) -> Unit
     } finally {
         packets.cancel()
         reader.cancel()
+        sound.close()
         decoder.close()
     }
 }

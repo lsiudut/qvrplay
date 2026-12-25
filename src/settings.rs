@@ -59,6 +59,7 @@ pub struct General {
     pub animations: bool,
     pub show_timestamp: bool,
     pub show_bitrate: bool,
+    pub audio: bool,
     pub hardware: bool,
     pub parallel: usize,
 }
@@ -78,6 +79,7 @@ impl Default for General {
             animations: true,
             show_timestamp: true,
             show_bitrate: false,
+            audio: false,
             hardware: true,
             parallel: 4,
         }
@@ -203,6 +205,7 @@ mod tests {
                 animations: false,
                 show_timestamp: false,
                 show_bitrate: true,
+                audio: true,
                 hardware: false,
                 parallel: 3,
             },
@@ -218,6 +221,7 @@ mod tests {
         assert!(!loaded.animations);
         assert!(!loaded.show_timestamp);
         assert!(loaded.show_bitrate);
+        assert!(loaded.audio);
         assert_eq!(loaded.snapshot_dir, "Zdjęcia");
         assert_eq!(loaded.yolo_model, "Zwierzęta.onnx");
         assert_eq!(loaded.yolo_classes, "dog, cat");

@@ -14,9 +14,8 @@ import org.json.JSONObject
 import kotlin.math.*
 
 internal fun cameraStep(x: Float, y: Float, threshold: Float): Int {
-    val major = if (abs(x) > abs(y)) x else y
-    if (abs(major) < threshold || min(abs(x), abs(y)) > .7f * abs(major)) return 0
-    return if (major < 0) 1 else -1
+    if (abs(x) < threshold || abs(y) > .7f * abs(x)) return 0
+    return if (x < 0) 1 else -1
 }
 
 // Zero is the live stream. A paused live frame is a recording position.
@@ -85,7 +84,6 @@ suspend fun PointerInputScope.videoGestures(
         var two = false
         var pinch = false
         var scale = 1f
-        var travel = Offset.Zero
         var pull = Offset.Zero
         var invalid = false
         do {
@@ -98,7 +96,6 @@ suspend fun PointerInputScope.videoGestures(
                 two = true
                 val factor = e.calculateZoom()
                 scale *= factor
-                travel += pan
                 if (!pinch && abs(scale - 1f) > .10f) {
                     pinch = true
                     transform(focus,pan,scale)
@@ -109,10 +106,9 @@ suspend fun PointerInputScope.videoGestures(
                 transform(focus,pan,1f)
             }
         } while (n > 0)
-        if (!two && !invalid) pullDown(pull, threshold)
-        if (two && !pinch && !invalid) {
-            val step = cameraStep(travel.x,travel.y,threshold)
-            if (step != 0) change(step)
+        if (!two && !invalid) {
+            val step = cameraStep(pull.x, pull.y, threshold)
+            if (step != 0) change(step) else pullDown(pull, threshold)
         }
     }
 }

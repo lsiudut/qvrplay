@@ -28,6 +28,12 @@ Login uses a fixed-size window. After login the camera grid restores its last si
 
 Choose **Settings → General** on the login screen or in the camera window. **Apply** saves your preferences in `$XDG_CONFIG_HOME/qvrplay/settings.json` (by default `~/.config/qvrplay/settings.json`). The demo leaves your settings untouched.
 
+The sign-in screen shows elapsed connection time. **Cancel** becomes available after three seconds. You can retry immediately. Any outstanding HTTPS request can finish in the background and its result is discarded.
+
+**Active camera audio** plays sound from the selected tile during live viewing and replay. Audio is off by default. Direct QVR streams can carry G.711, PCM or AAC-LC audio. HLS fallback, legacy video-only recordings and exported clips are silent.
+
+**Video delayed** appears when there is no first frame for eight seconds, no new frame for four seconds, or video advances at less than 70% of normal speed over six seconds. Network congestion, a slow recorder or decoding trouble can all cause this. Choose **Prefer substream** to reduce live bandwidth when the camera offers a second stream. Right-click the tile and choose **Automatic quality** to restore size-based selection.
+
 **Language** switches between English (the default) and Polski. Choose **Apply** to update the interface and calendar immediately. To switch back, choose **Ustawienia → Ogólne → English → Zastosuj**. Camera names and event descriptions come from the recorder.
 
 **Snapshot folder** sets where the player saves PNG files. Click the camera icon on any tile or press **S** for the active camera. The player captures the full frame currently in the video sink at its original stream resolution, including during replay or pause. Zoom and player controls are excluded. A green checkmark on the source camera confirms the save. A red × indicates failure. If no folder is set, the first click captures the frame before asking where to save it. The player remembers your choice. Clear it with **×** to ask again.

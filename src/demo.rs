@@ -65,6 +65,9 @@ pub fn response(r: RequestBuilder) -> Result<Response> {
     };
     #[cfg(feature = "smoke")]
     match (u.host_str().unwrap_or_default(), u.path()) {
+        ("slow.invalid", "/cgi-bin/authLogin.cgi") => {
+            std::thread::sleep(std::time::Duration::from_millis(3900));
+        }
         ("rejected.invalid", "/cgi-bin/authLogin.cgi") => {
             return Ok(http::Response::new(b"<authPassed>0</authPassed>".to_vec()).into());
         }

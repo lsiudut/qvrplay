@@ -1,6 +1,7 @@
 package io.github.lsiudut.qvrplay
 
 import android.graphics.SurfaceTexture
+import android.os.SystemClock
 import android.view.Surface
 import android.view.TextureView
 import android.widget.Toast
@@ -95,8 +96,20 @@ internal fun Feed(session: Long, cameras: List<JSONObject>, index: Int, foregrou
         calendar = false
     }
 
+    val options = LocalPlayback.current
     val holdingReplay = picker != null
-    LaunchedEffect(surface,attempt,foreground,paused,sub,holdingReplay) {
+    var meter by remember { mutableStateOf<StreamMeter?>(null) }
+    var stats by remember(meter) { mutableStateOf(StreamStats()) }
+    LaunchedEffect(meter, paused, foreground, holdingReplay) {
+        val current = meter ?: return@LaunchedEffect
+        if (!foreground || paused || holdingReplay) return@LaunchedEffect
+        while (isActive) {
+            stats = current.stats(SystemClock.elapsedRealtime())
+            delay(250)
+        }
+    }
+    LaunchedEffect(surface,attempt,foreground,paused,sub,holdingReplay,options.audio) {
+        meter = null
         val output = surface ?: return@LaunchedEffect
         if (!foreground || paused || holdingReplay) return@LaunchedEffect
         var position = if (start == 0L) 0L else stamp
@@ -106,7 +119,10 @@ internal fun Feed(session: Long, cameras: List<JSONObject>, index: Int, foregrou
             val body = command("play").put("start",position).put("sub",sub)
                 .put("end",min(System.currentTimeMillis(),position+3600000))
             try {
-                play(body, output) { t, ratio ->
+                val current = StreamMeter(SystemClock.elapsedRealtime())
+                meter = current
+                play(body, output, current, options) { t, ratio ->
+                    current.presented(SystemClock.elapsedRealtime(), t)
                     frame.set(t)
                     if (status.isNotEmpty() || abs(t - stamp) >= 200) stamp = t
                     aspect = ratio
@@ -120,6 +136,7 @@ internal fun Feed(session: Long, cameras: List<JSONObject>, index: Int, foregrou
                         this@LaunchedEffect.cancel()
                     }
                 }
+                meter = null
                 if (position != 0L && stamp >= body.getLong("end")-1000 && stamp < System.currentTimeMillis()-2000) {
                     position = stamp + 1
                     continue
@@ -127,11 +144,13 @@ internal fun Feed(session: Long, cameras: List<JSONObject>, index: Int, foregrou
                 status = "End of recording"
                 break
             } catch (e: TimeoutCancellationException) {
+                meter = null
                 status = Notice.DecoderTimeout.text
                 notifications.post(Notice.DecoderTimeout)
                 break
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
+                meter = null
                 status = e.message ?: "Could not decode stream"
                 // A just-frozen live frame may not be indexed by QVR yet.
                 // Retry the same instant, never substitute a current live feed.
@@ -198,6 +217,7 @@ internal fun Feed(session: Long, cameras: List<JSONObject>, index: Int, foregrou
             }
             if (start == 0L && camera.optInt("streams",2) >= 2)
                 TextButton(onClick = { sub = !sub }) { Text(if (sub) "Sub" else "Main") }
+            PlaybackSettings()
             NotificationBell()
         }
         BoxWithConstraints((if (full) Modifier.weight(1f) else Modifier.fillMaxHeight(.32f))
@@ -223,7 +243,7 @@ internal fun Feed(session: Long, cameras: List<JSONObject>, index: Int, foregrou
             }, update = { it.keepScreenOn = foreground && !paused })
             Box(Modifier.fillMaxSize().pointerInput(width,height,portrait) {
                 videoGestures(change = { step ->
-                    if (cameras.size > 1) switch((index + step + cameras.size) % cameras.size, position())
+                    if (zoom == 1f && cameras.size > 1) switch((index + step + cameras.size) % cameras.size, position())
                 }, pullDown = { distance, threshold ->
                     if (portrait && opensPicker(distance.x, distance.y, threshold, zoom)) openPicker()
                 }) { focus,pan,scale ->
@@ -242,10 +262,25 @@ internal fun Feed(session: Long, cameras: List<JSONObject>, index: Int, foregrou
                 Box(Modifier.fillMaxSize().background(Color.Black),contentAlignment = Alignment.Center) {
                     Text(status,Modifier.padding(24.dp),color = Muted)
                 }
-            Text(if (full) camera.getString("name") + "   " + time(stamp) else time(stamp),
+            val overlay = buildList {
+                if (full) add(camera.getString("name"))
+                if (options.timestamp) add(time(stamp))
+                if (options.bitrate && !paused) add(if (stats.bps < 1000000) "${stats.bps / 1000} kb/s"
+                    else "%.2f Mb/s".format(stats.bps / 1000000.0))
+            }
+            if (overlay.isNotEmpty()) Text(overlay.joinToString("   "),
                 Modifier.align(Alignment.TopStart).padding(end = if (full) 48.dp else 0.dp)
                     .background(Color.Black.copy(.55f)).padding(6.dp),
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (stats.slow && foreground && !paused && !holdingReplay) {
+                Surface(color = Color(0xee281c12), shape = MaterialTheme.shapes.medium) {
+                    Column(Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("Video delayed · Check connection", color = Alarm)
+                        if (start == 0L && !sub && camera.optInt("streams", 1) > 1)
+                            TextButton(onClick = { sub = true }) { Text("Switch to substream") }
+                    }
+                }
+            }
             if (full) NotificationBell(Modifier.align(Alignment.TopEnd).background(Color.Black.copy(.55f)))
             TextButton(modifier = Modifier.align(Alignment.BottomEnd).background(Color.Black.copy(.55f)),
                 onClick = toggle) { Text(if (full) "Exit" else "Full screen") }

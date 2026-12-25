@@ -38,6 +38,8 @@ use std::{
 };
 
 mod alerts;
+mod audio;
+pub use audio::Audio;
 mod calendar;
 mod health;
 mod pool;
@@ -247,6 +249,17 @@ impl Qvr {
         insecure: bool,
         limit: usize,
     ) -> Result<(Self, Vec<Value>)> {
+        Self::login_with_cancel(host, user, pw, insecure, limit, &AtomicBool::new(false))
+    }
+
+    pub fn login_with_cancel(
+        host: &str,
+        user: &str,
+        pw: &str,
+        insecure: bool,
+        limit: usize,
+        cancel: &AtomicBool,
+    ) -> Result<(Self, Vec<Value>)> {
         let origin = address(host)?;
         let http = Client::builder()
             .https_only(true)
@@ -264,7 +277,7 @@ impl Qvr {
         let pool = Pool::new(limit);
         let sid = session(&String::from_utf8_lossy(
             &pool
-                .requests(Priority::Playback, None)
+                .requests(Priority::Playback, Some(cancel))
                 .bytes("Login", login, 1 << 20)?,
         ))?;
         let mut q = Self {
@@ -281,7 +294,7 @@ impl Qvr {
         // A valid session is independent of the recorder's management APIs.
         // A matching local list is authoritative, even when it is empty.
         let cams = match local_list(&q.origin, user) {
-            Ok(None) => q.discover(),
+            Ok(None) => q.discover(cancel),
             Ok(Some(list)) => {
                 q.camera_source = CameraSource::Local;
                 trace!("using scoped local camera list");
@@ -297,11 +310,15 @@ impl Qvr {
             .iter()
             .filter_map(|c| c["id"].as_str().map(str::to_owned))
             .collect();
+        ensure!(
+            !cancel.load(std::sync::atomic::Ordering::Relaxed),
+            "Login cancelled"
+        );
         Ok((q, cams))
     }
 
-    fn discover(&mut self) -> Vec<Value> {
-        let requests = self.pool.requests(Priority::Background, None);
+    fn discover(&mut self, cancel: &AtomicBool) -> Vec<Value> {
+        let requests = self.pool.requests(Priority::Background, Some(cancel));
         let list = self
             .camera_list()
             .and_then(|r| requests.object("Camera list", r));
@@ -551,6 +568,12 @@ struct PlaybackSession<'a> {
 }
 impl Archive<'_> {
     pub fn next_frame(&mut self) -> Result<Option<Frame>> {
+        self.next_with_audio(None)
+    }
+    pub fn next_with_audio(
+        &mut self,
+        mut sink: Option<&mut dyn FnMut(Audio)>,
+    ) -> Result<Option<Frame>> {
         loop {
             match self.data.fill_buf()?.first() {
                 None | Some(0) => return Ok(None),
@@ -562,7 +585,7 @@ impl Archive<'_> {
                     }));
                 }
                 _ => {
-                    if let Some(f) = self.packets.read(&mut self.data)? {
+                    if let Some(f) = self.packets.read_with_audio(&mut self.data, &mut sink)? {
                         return Ok(Some(f));
                     }
                 }
@@ -636,6 +659,7 @@ impl std::fmt::Display for Header {
     }
 }
 pub struct PacketReader {
+    audio: audio::Decoder,
     source: &'static str,
     count: u64,
     previous: Option<Header>,
@@ -646,9 +670,17 @@ impl PacketReader {
             source,
             count: 0,
             previous: None,
+            audio: Default::default(),
         }
     }
     pub fn read(&mut self, reader: &mut impl Read) -> Result<Option<Frame>> {
+        self.read_with_audio(reader, &mut None)
+    }
+    pub fn read_with_audio(
+        &mut self,
+        reader: &mut impl Read,
+        sink: &mut Option<&mut dyn FnMut(Audio)>,
+    ) -> Result<Option<Frame>> {
         let mut h = [0; 56];
         reader
             .read_exact(&mut h)
@@ -698,6 +730,20 @@ impl PacketReader {
             info.extra <= 1 << 20 && size <= 16 << 20,
             "Oversized QVR packet"
         );
+        if audio
+            && matches!(info.extra, 0 | 8)
+            && size <= 192000
+            && let Some(sink) = sink
+        {
+            let mut format = [0; 8];
+            reader.read_exact(&mut format)?;
+            let mut bytes = vec![0; size];
+            reader.read_exact(&mut bytes)?;
+            if let Some(frame) = self.audio.decode(tag, stamp, format, &bytes) {
+                sink(frame);
+            }
+            return Ok(None);
+        }
         let discard = if audio {
             u64::from(info.size) + if info.extra == 0 { 8 } else { 0 }
         } else {

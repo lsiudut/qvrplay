@@ -30,11 +30,11 @@ class NavigationTest {
         assertEquals(0, cameraStep(90f, -100f, 60f))
     }
 
-    @Test fun twoFingerDirections() {
+    @Test fun horizontalSwipeLeavesVerticalMotionForPicker() {
         assertEquals(1, cameraStep(-80f, 5f, 60f))
-        assertEquals(1, cameraStep(10f, -70f, 60f))
+        assertEquals(0, cameraStep(10f, -70f, 60f))
         assertEquals(-1, cameraStep(80f, 5f, 60f))
-        assertEquals(-1, cameraStep(10f, 70f, 60f))
+        assertEquals(0, cameraStep(10f, 70f, 60f))
     }
 
     @Test fun screenOrientationMatchesTheVideo() {

@@ -6,7 +6,7 @@ use jni::{
     objects::{JClass, JObject, JString, JValue},
     sys::jstring,
 };
-use qvrplay_core::{Frame, PacketReader, Qvr};
+use qvrplay_core::{Audio, Frame, PacketReader, Qvr};
 use serde_json::{Value, json};
 use std::sync::{
     Arc, Mutex,
@@ -19,6 +19,7 @@ struct Session {
     cameras: Vec<Value>,
 }
 static SESSION: Mutex<Option<Arc<Session>>> = Mutex::new(None);
+static LOGIN: Mutex<Option<(i64, Arc<AtomicBool>)>> = Mutex::new(None);
 static NEXT: AtomicI64 = AtomicI64::new(1);
 
 fn deliver(env: &mut JNIEnv, sink: &JObject, f: Frame) -> Result<bool> {
@@ -35,6 +36,22 @@ fn deliver(env: &mut JNIEnv, sink: &JObject, f: Frame) -> Result<bool> {
             ],
         )?
         .z()?)
+}
+
+fn deliver_audio(env: &mut JNIEnv, sink: &JObject, audio: Audio) -> Result<()> {
+    let data = env.auto_local(env.new_short_array(audio.samples.len() as i32)?);
+    env.set_short_array_region(&data, 0, &audio.samples)?;
+    env.call_method(
+        sink,
+        "audio",
+        "([SJI)V",
+        &[
+            JValue::Object(data.as_ref()),
+            JValue::Long(audio.stamp),
+            JValue::Int(audio.rate as i32),
+        ],
+    )?;
+    Ok(())
 }
 
 // A JPEG is sent once with a sentinel timestamp. Otherwise feed a bounded
@@ -110,15 +127,41 @@ fn request(env: &mut JNIEnv, input: JString, sink: JObject) -> Result<Value> {
     let m: Value = serde_json::from_str(&text)?;
     let field = |name: &str| m[name].as_str().context("Missing parameter");
     let op = field("op")?;
+    if op == "beginLogin" {
+        let key = NEXT.fetch_add(1, Ordering::Relaxed);
+        if let Some((_, old)) = LOGIN.lock().unwrap().replace((key, Arc::default())) {
+            old.store(true, Ordering::Relaxed);
+        }
+        return Ok(json!({"attempt": key}));
+    }
+    if op == "cancelLogin" {
+        let mut pending = LOGIN.lock().unwrap();
+        if let Some((_, cancel)) = pending.take_if(|(key, _)| m["attempt"] == *key) {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        // The native call may have just returned, before the UI accepted it.
+        SESSION.lock().unwrap().take_if(|s| m["attempt"] == s.key);
+        return Ok(json!({}));
+    }
     if op == "login" {
-        let (recorder, cameras) = Qvr::login(
+        let (key, cancel) = LOGIN
+            .lock()
+            .unwrap()
+            .clone()
+            .filter(|(key, _)| m["attempt"] == *key)
+            .context("Login cancelled")?;
+        let result = Qvr::login_with_cancel(
             field("host")?,
             field("user")?,
             field("password")?,
             m["allow"] == true,
             4,
-        )?;
-        let key = NEXT.fetch_add(1, Ordering::Relaxed);
+            &cancel,
+        );
+        let mut pending = LOGIN.lock().unwrap();
+        ensure!(!cancel.load(Ordering::Relaxed), "Login cancelled");
+        *pending = None;
+        let (recorder, cameras) = result?;
         let reply = json!({"session":key,"cams":cameras});
         *SESSION.lock().unwrap() = Some(Arc::new(Session {
             key,
@@ -161,11 +204,16 @@ fn request(env: &mut JNIEnv, input: JString, sink: JObject) -> Result<Value> {
         }
         "play" => {
             let start = m["start"].as_i64().context("Missing time")?;
+            let audio = m["audio"] == true;
             if start == 0 {
                 let mut stream = q.direct(id, u8::from(m["sub"] == true), &cancel)?;
                 let mut packets = PacketReader::new("Live");
                 loop {
-                    if let Some(frame) = packets.read(&mut stream)?
+                    let mut output = |chunk| {
+                        let _ = deliver_audio(env, &sink, chunk);
+                    };
+                    let mut sink_audio = audio.then_some(&mut output as &mut dyn FnMut(Audio));
+                    if let Some(frame) = packets.read_with_audio(&mut stream, &mut sink_audio)?
                         && !deliver(env, &sink, frame)?
                     {
                         break;
@@ -179,7 +227,15 @@ fn request(env: &mut JNIEnv, input: JString, sink: JObject) -> Result<Value> {
                     }
                     result => result?,
                 };
-                while let Some(frame) = archive.next_frame()? {
+                loop {
+                    let mut output = |chunk: Audio| {
+                        if chunk.stamp >= start {
+                            let _ = deliver_audio(env, &sink, chunk);
+                        }
+                    };
+                    let Some(frame) = archive.next_with_audio(audio.then_some(&mut output))? else {
+                        break;
+                    };
                     if !deliver(env, &sink, frame)? {
                         break;
                     }

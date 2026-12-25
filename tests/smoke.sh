@@ -8,7 +8,7 @@ printf '[General]\nmaximized=true\nnormal=@Rect(20 30 1200 730)\n' > "$dir/windo
 printf '%s\n' '{"at":"2026-01-01T10:00:00.000Z","area":"Snapshot","text":"Snapshot saved","error":false}' > "$dir/notifications.log"
 cargo build --features smoke
 # Keep the player independent of tools on PATH. Only the test uses ffprobe.
-timeout 55 env PATH="$dir" target/debug/qvrplay --demo
+timeout 65 env PATH="$dir" target/debug/qvrplay --demo
 for image in live replay alerts downloads calendar settings login-pl settings-pl overview appearance appearance-dark logs-only notifications login-notifications; do
     test -s "$dir/$image.png"
 done

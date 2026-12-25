@@ -10,6 +10,7 @@ An independent viewer for **QNAP QVR Pro**. Watch live video, find a motion even
 
 Drag cameras into the grid, double-click for fullscreen and scroll to zoom. Seek once to replay the same moment on every camera. QVR Play switches streams as you resize the grid.
 
+- **Listen to a camera.** Turn on audio in Settings to hear the active feed. Both desktop and Android can show timestamps and bitrate, and warn when playback falls behind.
 - **Review motion.** Pick an alert to jump to the recording. The motion filter hides stop notifications. Choose **All events** for the full log.
 - **Bookmark a moment.** Right-click the timeline to flag a time for the active camera. Click a flag to replay it or open **Bookmarks** to jump across cameras and dates.
 - **Inspect a frame.** Press **Space** to pause, click **‹** or **›** to step and press **S** to save the displayed frame.
@@ -26,7 +27,7 @@ Install the signed ARM64 APK from [Releases](https://github.com/lsiudut/qvrplay/
 
 ![Android replay of a red car moving from North gate to Loading bay at 14:32:16 and East exit at 14:32:19. Each swipe pauses the video while the viewer picks the next camera.](docs/android-tracking.webp)
 
-You can also tap the camera name to open the picker or swipe with two fingers to switch directly.
+Tap the camera name to open the picker, or swipe left or right with one finger on unzoomed video to switch directly.
 
 <details>
 <summary>Android screenshots · Playback, camera picker, sign-in and notifications</summary>

@@ -26,6 +26,7 @@ use std::{
 
 #[derive(Default)]
 struct State {
+    login: Option<Cancel>,
     q: Option<Arc<Qvr>>,
     bookmarks: Option<bookmarks::Store>,
     jobs: HashMap<i64, Cancel>,
@@ -108,22 +109,38 @@ extern "C" fn request(s: *const c_char) {
                 emit(json!({"type":"settingsError"}));
             }
         }
+        "cancelLogin" => {
+            if let Some(cancel) = state.login.take() {
+                cancel.store(true, Ordering::Relaxed);
+                emit(json!({"type":"loginCancelled"}));
+            }
+        }
         "login" => {
+            let cancel = Cancel::default();
+            if let Some(previous) = state.login.replace(cancel.clone()) {
+                previous.store(true, Ordering::Relaxed);
+            }
             thread::spawn(move || {
                 let field = |k: &str| m[k].as_str().unwrap_or("");
                 trace!("login verify_certificate={}", m["allow"] != true);
                 let limit = m["parallel"].as_u64().unwrap_or(4).clamp(1, 16) as usize;
                 trace!("HTTP pool limit={limit}");
-                let result = Qvr::login(
+                let result = Qvr::login_with_cancel(
                     field("host"),
                     field("user"),
                     field("password"),
                     m["allow"] == true,
                     limit,
+                    &cancel,
                 );
                 let host = field("host").to_owned();
                 let user = field("user").to_owned();
                 drop(m);
+                let mut state = STATE.lock().unwrap();
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                state.login = None;
                 match result {
                     Ok((q, cams)) => {
                         trace!("login successful cameras={}", cams.len());
@@ -139,7 +156,6 @@ extern "C" fn request(s: *const c_char) {
                                 }
                             }
                         }
-                        let mut state = STATE.lock().unwrap();
                         state.q = Some(q.clone());
                         state.bookmarks = bookmarks;
                         emit(json!({"type":"connected","cams":cams,"emptyLocal":empty_local}));

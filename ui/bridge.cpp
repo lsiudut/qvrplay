@@ -1,4 +1,8 @@
 #include <QApplication>
+#include <QAudioSink>
+#include <QElapsedTimer>
+#include <atomic>
+#include <memory>
 #include <QClipboard>
 #include <QDateTime>
 #include <QDesktopServices>
@@ -187,9 +191,91 @@ signals:
   void canceled();
 };
 
+// One active feed, bounded independently of frame delivery. Only the GUI
+// thread owns the device. A slow sink never blocks a playback worker.
+struct AudioChunk {
+  qint64 stamp;
+  int rate;
+  QByteArray pcm;
+};
+static std::atomic<int> audioSource{0};
+static QMutex audioMutex;
+static QList<AudioChunk> audioQueue;
+
+extern "C" bool listening(int id) { return id > 0 && audioSource == id; }
+extern "C" void enqueue_audio(int id, int64_t stamp, uint32_t rate,
+                              const int16_t *samples, int count) {
+  QMutexLocker lock(&audioMutex);
+  if (!listening(id))
+    return;
+  if (audioQueue.size() >= 16)
+    audioQueue.removeFirst();
+  audioQueue.append(AudioChunk{stamp, int(rate),
+                               QByteArray(reinterpret_cast<const char *>(samples),
+                                          count * 2)});
+}
+
 class Bridge : public QObject {
   Q_OBJECT
   QHash<int, QPointer<QVideoSink>> sinks;
+  QElapsedTimer uptime;
+  std::unique_ptr<QAudioSink> sound;
+  QIODevice *output = nullptr;
+  AudioChunk chunk{};
+
+  void resetSound() {
+    output = nullptr;
+    if (sound)
+      sound->reset();
+    sound.reset();
+    chunk = {};
+  }
+
+  void pumpSound() {
+    const auto id = audioSource.load();
+    if (!id)
+      return;
+    if (chunk.pcm.isEmpty()) {
+      QMutexLocker lock(&audioMutex);
+      if (audioQueue.isEmpty())
+        return;
+      chunk = audioQueue.takeFirst();
+    }
+    const auto video = frameTime(id);
+    if (!video)
+      return;
+    // Allow relative clocks for live cameras, but discard stale replay data.
+    if (chunk.stamp > video - 86400000 && chunk.stamp < video + 86400000) {
+      if (chunk.stamp < video - 1000 || chunk.stamp > video + 2000) {
+        chunk = {};
+        return;
+      }
+      if (chunk.stamp > video + 150)
+        return;
+    }
+    if (!sound || sound->format().sampleRate() != chunk.rate) {
+      QAudioFormat format;
+      format.setChannelCount(1);
+      format.setSampleRate(chunk.rate);
+      format.setSampleFormat(QAudioFormat::Int16);
+      sound = std::make_unique<QAudioSink>(format);
+      sound->setBufferSize(chunk.rate / 2);
+      output = sound->start();
+    }
+    if (!output || sound->state() == QtAudio::StoppedState) {
+      chunk = {};
+      return;
+    }
+    auto size = qMin<qsizetype>(sound->bytesFree(), chunk.pcm.size());
+    if (size > 0) {
+      auto n = output->write(chunk.pcm.constData(), size);
+      if (n < 0)
+        chunk = {};
+      else
+        chunk.pcm.remove(0, n);
+    }
+  }
+
   QImage snapshot;
   QString snapshotName;
   QThreadPool writer;
@@ -226,6 +312,7 @@ class Bridge : public QObject {
 public:
   ~Bridge() override { releaseDetector(); }
   explicit Bridge(const QString &path) : settingsPath(path) {
+    uptime.start();
     writer.setMaxThreadCount(1);
     inference.setMaxThreadCount(1);
     if (!path.isEmpty()) {
@@ -382,6 +469,17 @@ public:
     sinks.insert(id, sink);
     m.frames.insert(id, QVideoFrame());
   }
+  Q_INVOKABLE qint64 elapsed() const { return uptime.elapsed(); }
+  Q_INVOKABLE void listen(int previous, int next) {
+    if (!next && !listening(previous))
+      return;
+    {
+      QMutexLocker lock(&audioMutex);
+      audioSource = next;
+      audioQueue.clear();
+    }
+    resetSound();
+  }
   Q_INVOKABLE qint64 frameTime(int id) const {
     const auto sink = sinks.value(id);
     return sink ? sink->videoFrame().startTime() / 1000 : 0;
@@ -428,6 +526,7 @@ public:
     m.frames.remove(id);
   }
   void tick() {
+    pumpSound();
     while (auto s = poll_event()) {
       emit eventReady(QString::fromUtf8(s));
       release_event(s);

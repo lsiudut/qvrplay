@@ -111,6 +111,20 @@
             h.update("Connected", [], t + 3600000);
             check(!h.count && !h.warning, "Expire old recoveries");
             const tile = tiles.itemAt(0);
+            check(!tile.audible, "Audio off by default");
+            app.cameraAudio = true;
+            check(tile.audible === tile.token && !tiles.itemAt(1).audible, "Only active camera audible");
+            tile.resetMonitor();
+            tile.observeFrame(1000, 100);
+            tile.observeFrame(5000, 100);
+            check(tile.delayed && !tile.audible, "Frozen feed warns and mutes");
+            tile.observeFrame(5100, 200);
+            check(!tile.delayed && tile.audible, "Feed recovered");
+            for (let i = 1; i <= 6; i++)
+                tile.observeFrame(5100 + i * 1000, 200 + i * 500);
+            check(tile.delayed, "Slow delivery warns even with moving video");
+            tile.resetMonitor();
+            app.cameraAudio = false;
             const label = tile.mode;
             for (let i = 0; i < 4; i++) {
                 tile.streamEvent({error: "Disconnected"});
@@ -237,7 +251,17 @@
                 } else if (stage === 44) {
                     check(connected && !alertRows.length && historyError === "Surveillance logs are unavailable for this account.",
                           "Camera list empty and logs denied");
-                    tryAccount("rejected");
+                    tryAccount("slow");
+                } else if (stage < 49) {
+                    check(busy && !connectAction.enabled, "Block accidental cancellation");
+                } else if (stage === 49) {
+                    check(busy && connectAction.enabled && loginSeconds >= 3, "Allow cancellation after 3s");
+                    connectAction.clicked();
+                } else if (stage === 50) {
+                    check(!connected && !busy && !failure, "Cancelled sign-in returns to form");
+                    host.text = "rejected.invalid";
+                    password.text = "demo";
+                    login();
                 } else {
                     check(!connected && !busy && !!failure && loginWindow.visible, "Invalid login still rejected");
                     check(unread && notifications[0].text === failure, "Login failure recorded");
