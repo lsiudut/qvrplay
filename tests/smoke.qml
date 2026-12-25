@@ -399,6 +399,7 @@
                       stats.resident > 0 && stats.available > 0 && stats.available <= stats.total,
                       "Desktop CPU and memory samples");
                 check(!resourceButton.checked && resourceButton.cpu === stats.idle &&
+                      resourceButton.gpu === stats.gpuIdle && gpuMeter.visible === (stats.gpuIdle != null) &&
                       resourceButton.ram === stats.available, "Default to available resources");
                 checkHealth();
                 check(app.animations && app.showTimestamp && !app.showBitrate &&
@@ -544,6 +545,7 @@
                     return;
                 }
                 check(resourceButton.checked && resourceButton.cpu === resourceButton.sample.cpu &&
+                      resourceButton.gpu === resourceButton.sample.gpu &&
                       resourceButton.ram === resourceButton.sample.resident, "Application resource usage");
                 check(cameraCount.visible && hostCaption.mapToItem(head, hostCaption.width, 0).x < cameraCount.x &&
                       cameraCount.x + cameraCount.width < headerActions.x, "Compact header fits");

@@ -137,6 +137,8 @@
     "Disconnect": "Rozłącz",
     "Offline demo": "Demo offline",
     "Available": "Dostępne",
+    "QVR Play’s busiest GPU engine.": "Najbardziej obciążony silnik GPU używany przez QVR Play.",
+    "Idle GPU capacity.": "Wolna moc GPU.",
     "QVR Play CPU and resident RAM. Click for system availability.": "Użycie CPU i pamięci RAM przez QVR Play. Kliknij, aby zobaczyć dostępne zasoby systemu.",
     "Idle CPU across all cores and available RAM. Click for QVR Play usage.": "Wolna moc wszystkich rdzeni CPU i dostępna pamięć RAM. Kliknij, aby zobaczyć zużycie przez QVR Play.",
     "%1 viewing    /    %2 cameras": "Kamery w widoku    %1 / %2",

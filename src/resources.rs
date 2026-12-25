@@ -11,10 +11,41 @@ struct Sample {
     idle: Option<u64>,
     process: Option<u64>,
     worker: Option<(u32, u64)>,
+    gpu: Option<Gpu>,
     // Physical memory in bytes.
     memory: Option<u64>,
     available: Option<u64>,
     resident: Option<u64>,
+}
+
+struct Gpu {
+    device: String,
+    idle: u8,
+    at: Instant,
+    // DRM clients may have multiple file descriptors for the same counters.
+    engines: std::collections::HashMap<(u64, String), u64>,
+}
+
+impl Gpu {
+    fn usage(&self, before: &Self) -> Option<f64> {
+        let ns = self.at.checked_duration_since(before.at)?.as_nanos();
+        if self.device != before.device || ns == 0 {
+            return None;
+        }
+        // Concurrent engines can overlap. Report the busiest one.
+        let mut totals = std::collections::HashMap::<&str, u64>::new();
+        for (key, ticks) in &self.engines {
+            if let Some(delta) = before
+                .engines
+                .get(key)
+                .and_then(|old| ticks.checked_sub(*old))
+            {
+                let total = totals.entry(&key.1).or_default();
+                *total = total.saturating_add(delta);
+            }
+        }
+        Some((100.0 * *totals.values().max()? as f64 / ns as f64).min(100.0))
+    }
 }
 
 impl Sample {
@@ -31,6 +62,8 @@ impl Sample {
         let used = delta(self.process, before.process).map(|t| t.saturating_add(worker));
         json!({"type":"resources", "idle":percent(delta(self.idle,before.idle)),
                "cpu":percent(used), "total":self.memory, "available":self.available,
+               "gpuIdle": self.gpu.as_ref().map(|g| g.idle),
+               "gpu": self.gpu.as_ref().zip(before.gpu.as_ref()).and_then(|(g,b)| g.usage(b)),
                "resident":self.resident})
     }
 }
@@ -58,7 +91,7 @@ pub fn request() {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::Sample;
+    use super::{Gpu, Instant, Sample};
     use std::{fs, io::Read};
 
     // The guest counters are already included in user and nice time.
@@ -101,6 +134,93 @@ mod linux {
         (ticks, rss)
     }
 
+    pub(super) fn counters(gpu: &mut Gpu, text: &str) {
+        let field = |key: &str| {
+            text.lines()
+                .find_map(|line| line.strip_prefix(key))
+                .map(str::trim)
+        };
+        if field("drm-pdev:") != Some(gpu.device.as_str()) {
+            return;
+        }
+        let Some(client) = field("drm-client-id:").and_then(|v| v.parse::<u64>().ok()) else {
+            return;
+        };
+        for line in text.lines() {
+            let Some((engine, value)) = line
+                .strip_prefix("drm-engine-")
+                .and_then(|s| s.split_once(':'))
+            else {
+                continue;
+            };
+            if let Some(ns) = value
+                .trim()
+                .strip_suffix(" ns")
+                .and_then(|v| v.parse().ok())
+            {
+                gpu.engines.insert((client, engine.into()), ns);
+            }
+        }
+    }
+
+    fn clients(gpu: &mut Gpu, path: &str) {
+        let Ok(entries) = fs::read_dir(format!("{path}/fd")) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if fs::read_link(entry.path()).is_ok_and(|p| p.starts_with("/dev/dri")) {
+                let info = std::path::Path::new(path)
+                    .join("fdinfo")
+                    .join(entry.file_name());
+                if let Ok(text) = fs::read_to_string(info) {
+                    counters(gpu, &text);
+                }
+            }
+        }
+    }
+
+    fn gpu(pid: u32) -> Option<Gpu> {
+        let mut cards: Vec<_> = fs::read_dir("/sys/class/drm")
+            .ok()?
+            .flatten()
+            .filter_map(|e| {
+                e.file_name()
+                    .to_str()?
+                    .strip_prefix("card")?
+                    .parse::<u32>()
+                    .ok()
+            })
+            .collect();
+        cards.sort_unstable();
+        for card in cards {
+            let path = std::path::PathBuf::from(format!("/sys/class/drm/card{card}/device"));
+            if fs::read_to_string(path.join("power/runtime_status"))
+                .is_ok_and(|s| s.trim() == "suspended")
+            {
+                continue;
+            }
+            let Some(busy) = fs::read_to_string(path.join("gpu_busy_percent"))
+                .ok()
+                .and_then(|s| s.trim().parse::<u8>().ok())
+                .filter(|v| *v <= 100)
+            else {
+                continue;
+            };
+            let mut gpu = Gpu {
+                device: path.canonicalize().ok()?.file_name()?.to_str()?.into(),
+                idle: 100 - busy,
+                at: Instant::now(),
+                engines: Default::default(),
+            };
+            clients(&mut gpu, "/proc/self");
+            if pid != 0 {
+                clients(&mut gpu, &format!("/proc/{pid}"));
+            }
+            return Some(gpu);
+        }
+        None
+    }
+
     pub(super) fn sample() -> Sample {
         let mut line = String::new();
         let (total, idle) = fs::File::open("/proc/stat")
@@ -120,6 +240,7 @@ mod linux {
         Sample {
             total,
             idle,
+            gpu: gpu(pid),
             process: ticks,
             worker,
             resident,
@@ -212,6 +333,44 @@ mod tests {
         assert!(next.report(&next)["cpu"].is_null());
         assert!(first.report(&next)["idle"].is_null());
         assert!(next.report(&Sample::default())["cpu"].is_null());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn gpu_uses_distinct_clients_and_busiest_engine() {
+        let mut gpu = Gpu {
+            device: "pci".into(),
+            idle: 75,
+            at: Instant::now(),
+            engines: Default::default(),
+        };
+        let mut before = Gpu {
+            at: gpu.at - Duration::from_secs(1),
+            device: gpu.device.clone(),
+            idle: 80,
+            engines: Default::default(),
+        };
+        for id in [1, 2, 2] {
+            let header = format!("drm-pdev: pci\ndrm-client-id: {id}\n");
+            linux::counters(
+                &mut before,
+                &format!("{header}drm-engine-gfx: 10 ns\ndrm-engine-dec: 0 ns"),
+            );
+            linux::counters(
+                &mut gpu,
+                &format!("{header}drm-engine-gfx: 100000010 ns\ndrm-engine-dec: 50000000 ns"),
+            );
+        }
+        assert_eq!(gpu.usage(&before), Some(20.0));
+        before.device.clear();
+        assert_eq!(gpu.usage(&before), None);
+        let report = Sample {
+            gpu: Some(gpu),
+            ..Default::default()
+        }
+        .report(&Sample::default());
+        assert_eq!(report["gpuIdle"], 75);
+        assert!(report["gpu"].is_null());
     }
 
     #[cfg(target_os = "linux")]

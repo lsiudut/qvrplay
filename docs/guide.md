@@ -143,6 +143,8 @@ Follow one `ThreadId` to see the request status, numeric QVR code and first deco
 
 The desktop header shows idle CPU and available system RAM. Click **Available** to see QVR Play’s CPU usage and resident RAM. Click again to switch back. Both CPU readings use 100% for all cores combined. The meters refresh once a second while visible and turn orange below 10% availability. On Linux the app totals include the MIGraphX worker when running, so shared memory may count twice.
 
+On Linux, the GPU meter shows idle capacity on the first active DRM card reporting `gpu_busy_percent`. In **QVR Play** mode it estimates usage of the app’s busiest GPU engine from driver timing counters. A dash means timing data is unavailable. The two readings measure different things and may not add up to 100%.
+
 - Click cameras or drag them into the grid. Drag a tile to swap positions. Click a tile to make it the active export camera. The highlighted border identifies it.
 - Double-click a tile or use F11 to enter single-camera full screen. Escape restores the grid. Scroll over video to zoom up to 8× and drag to pan. Zoom out to rearrange.
 - When you zoom in on a fullscreen camera, a miniature in the lower right shows the entire frame. Drag the highlighted rectangle to pan or click elsewhere in the miniature to jump there. Scroll back to 1× to hide the miniature. It uses the same video frames as the main view during live viewing and replay.

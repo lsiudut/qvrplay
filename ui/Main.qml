@@ -2069,19 +2069,22 @@ ApplicationWindow {
                     id: resourceButton
                     property var sample: ({})
                     readonly property var cpu: checked ? sample.cpu : sample.idle
+                    readonly property var gpu: checked ? sample.gpu : sample.gpuIdle
+                    readonly property bool showGpu: sample.gpuIdle != null
                     readonly property var ram: checked ? sample.resident : sample.available
                     checkable: true
-                    implicitWidth: 288
+                    implicitWidth: 288 + (showGpu ? 82 : 0) - (resourceLabel.visible ? 0 : 96)
                     implicitHeight: 36
                     padding: 0
                     leftPadding: 0
                     rightPadding: 0
                     text: checked ? "QVR Play" : app.t("Available")
-                    Accessible.name: text + "  " + cpuMeter.text + "  " + ramMeter.text
+                    Accessible.name: text + "  " + cpuMeter.text + (showGpu ? "  " + gpuMeter.text : "") + "  " + ramMeter.text
                     ToolTip.visible: hovered && !pressed
                     ToolTip.delay: 450
-                    ToolTip.text: checked ? app.t("QVR Play CPU and resident RAM. Click for system availability.")
-                                          : app.t("Idle CPU across all cores and available RAM. Click for QVR Play usage.")
+                    ToolTip.text: (checked ? app.t("QVR Play CPU and resident RAM. Click for system availability.")
+                                          : app.t("Idle CPU across all cores and available RAM. Click for QVR Play usage."))
+                                  + (showGpu ? "\n" + (checked ? app.t("QVR Play’s busiest GPU engine.") : app.t("Idle GPU capacity.")) : "")
 
                     function memory(bytes) {
                         if (bytes == null)
@@ -2101,6 +2104,8 @@ ApplicationWindow {
                     contentItem: Row {
                         spacing: 12
                         Caption {
+                            id: resourceLabel
+                            visible: !resourceButton.showGpu || head.width >= 1000
                             width: 84
                             height: 36
                             horizontalAlignment: Text.AlignHCenter
@@ -2112,6 +2117,13 @@ ApplicationWindow {
                             width: 70
                             fraction: resourceButton.cpu == null ? -1 : resourceButton.cpu / 100
                             text: "CPU " + (fraction < 0 ? "—" : resourceButton.cpu.toLocaleString(app.calendarLocale, "f", resourceButton.checked ? 1 : 0) + "%")
+                        }
+                        Meter {
+                            id: gpuMeter
+                            visible: resourceButton.showGpu
+                            width: 70
+                            fraction: resourceButton.gpu == null ? -1 : resourceButton.gpu / 100
+                            text: "GPU " + (fraction < 0 ? "—" : resourceButton.gpu.toLocaleString(app.calendarLocale, "f", resourceButton.checked ? 1 : 0) + "%")
                         }
                         Meter {
                             id: ramMeter
