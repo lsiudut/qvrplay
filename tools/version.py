@@ -39,8 +39,8 @@ def history():
     commits = git("rev-list", "--first-parent", "HEAD").splitlines()
     for distance, commit in enumerate(commits):
         if commit in tags:
-            names = tags[commit]
-            if len(names) != 1:
+            names = sorted(tags[commit], key=tag_order, reverse=True)
+            if distance == 0 and len(names) != 1:
                 raise ValueError(f"Ambiguous version tags at {commit[:10]}: {names}")
             # Compare the newest tag with its predecessor, even when the
             # manifest has stayed unchanged for several releases.

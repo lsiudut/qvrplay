@@ -112,6 +112,8 @@ class Versions(unittest.TestCase):
         self.git("tag", "v0.3.1")
         with self.assertRaises(subprocess.CalledProcessError):
             self.get()
+        self.commit()
+        self.assertTrue(self.get()["version"].startswith("0.3.2-dev.1+"))
 
 
 if __name__ == "__main__":
