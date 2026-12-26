@@ -1,22 +1,30 @@
 package io.github.lsiudut.qvrplay
 
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.media.MediaCodec
 import android.media.MediaMuxer
+import android.os.PersistableBundle
 import android.provider.MediaStore
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
-import org.json.JSONArray
-import org.json.JSONObject
+import androidx.core.content.FileProvider
+import java.io.File
 import java.nio.ByteBuffer
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 
 data class Account(val host: String, val user: String, val encrypted: String = "", val allow: Boolean = false)
 
@@ -71,6 +79,27 @@ class Accounts(context: Context) {
         for (a in rows) array.put(JSONObject().put("host", a.host).put("user", a.user).put("secret", a.encrypted).put("allow", a.allow))
         prefs.edit().putString("recent", array.toString()).apply()
     }
+}
+
+internal suspend fun copyFrame(context: Context, bitmap: Bitmap) = withContext(Dispatchers.IO) {
+    val dir = File(context.cacheDir, "clipboard")
+    check(dir.mkdirs() || dir.isDirectory)
+    val previous = dir.listFiles()
+    // Never reuse a URI. A previous recipient must not see the next frame.
+    val file = File.createTempFile("frame-", ".png", dir)
+    try {
+        file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        val uri = FileProvider.getUriForFile(context, context.packageName + ".frames", file)
+        val clip = ClipData.newUri(context.contentResolver, "QVR Play", uri)
+        clip.description.extras = PersistableBundle().apply {
+            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+        }
+        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+    } catch (e: Exception) {
+        file.delete()
+        throw e
+    }
+    previous?.forEach { it.delete() }
 }
 
 // Pending entries never appear in the gallery if encoding or cancellation fails.

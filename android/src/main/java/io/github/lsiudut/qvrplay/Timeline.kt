@@ -129,20 +129,36 @@ fun TimeDialog(stamp: Long, month: YearMonth, browse: (YearMonth) -> Unit,
     },dismissButton = { TextButton(onClick = close) { Text("Cancel") } })
 }
 
-@Composable
-fun Timeline(day: LocalDate, stamp: Long, ranges: List<JSONObject>, events: List<JSONObject>, seek: (Long) -> Unit) {
+// Owned by Feed so removing the timeline in fullscreen only discards transient gestures.
+internal class TimelineWindow(val day: LocalDate) {
     val begin = day.millis()
     val end = day.plusDays(1).millis()
-    var span by remember(day) { mutableLongStateOf(end - begin) }
-    var center by remember(day) { mutableLongStateOf((begin + end) / 2) }
-    val left = (center - span/2).coerceIn(begin, end - span)
-    val latestLeft by rememberUpdatedState(left)
+    var span by mutableLongStateOf(end - begin)
+        private set
+    var center by mutableLongStateOf((begin + end) / 2)
+    val left get() = (center - span/2).coerceIn(begin, end - span)
+
+    // Gestures use fractions of the current width. The window itself stays in milliseconds.
+    fun transform(focus: Float, pan: Float, zoom: Float) {
+        val next = (span / zoom).toLong().coerceIn(60000, end - begin)
+        center = (left + ((span - next) * focus - pan * span).toLong())
+            .coerceIn(begin, end - next) + next/2
+        span = next
+    }
+}
+
+@Composable
+internal fun Timeline(window: TimelineWindow, stamp: Long, ranges: List<JSONObject>, events: List<JSONObject>, seek: (Long) -> Unit) {
+    val day = window.day
+    val begin = window.begin
+    val end = window.end
+    val left = window.left
     val latestSeek by rememberUpdatedState(seek)
     val latestStamp by rememberUpdatedState(stamp)
     val haptic = LocalHapticFeedback.current
     var preview by remember(day) { mutableStateOf<Long?>(null) }
     val height by animateDpAsState(if (preview == null) 48.dp else 72.dp, tween(150), label = "Timeline height")
-    val visibleSpan = if (preview == null) span else 60_000L
+    val visibleSpan = if (preview == null) window.span else 60_000L
     val visibleLeft = preview?.let { it - visibleSpan / 2 } ?: left
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
         Box(Modifier.fillMaxWidth()) {
@@ -164,7 +180,8 @@ fun Timeline(day: LocalDate, stamp: Long, ranges: List<JSONObject>, events: List
             .pointerInput(day) {
                 awaitEachGesture {
                     val down = awaitFirstDown()
-                    val origin = latestLeft
+                    val origin = window.left
+                    val span = window.span
                     val limit = min(System.currentTimeMillis(), end - 1).coerceAtLeast(begin)
                     fun at(x: Float) = (origin + (x.toDouble() / size.width * span).toLong()).coerceIn(begin, limit)
                     // Until timeout, leave movement and multi-touch to the normal pan/pinch detector.
@@ -202,7 +219,7 @@ fun Timeline(day: LocalDate, stamp: Long, ranges: List<JSONObject>, events: List
                             scrub.move(dx, change.uptimeMillis - change.previousUptimeMillis)
                             preview = scrub.stamp
                             if (!change.pressed) {
-                                if (scrub.stamp !in origin..(origin + span)) center = scrub.stamp
+                                if (scrub.stamp !in origin..(origin + span)) window.center = scrub.stamp
                                 latestSeek(scrub.stamp)
                                 break
                             }
@@ -213,10 +230,7 @@ fun Timeline(day: LocalDate, stamp: Long, ranges: List<JSONObject>, events: List
                 }
             }
             .pointerInput(day) { detectTransformGestures { focus, pan, zoom, _ ->
-                val next = (span / zoom).toLong().coerceIn(60000,end-begin)
-                center = (latestLeft + ((span-next)*focus.x/size.width - pan.x*span/size.width).toLong())
-                    .coerceIn(begin, end-next) + next/2
-                span = next
+                window.transform(focus.x / size.width, pan.x / size.width, zoom)
             } }) {
             fun x(t: Long) = (t-visibleLeft).toFloat() / visibleSpan * size.width
             val divisions = if (preview == null) 24 else 60

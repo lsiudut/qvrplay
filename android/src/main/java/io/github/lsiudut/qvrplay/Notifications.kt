@@ -33,6 +33,8 @@ internal enum class Notice(val text: String, val error: Boolean = true) {
     Logs("Logs unavailable. Showing recorded alarms."),
     NoFrame("No frame available"),
     SnapshotSaved("Saved to Pictures/QVR Play", false),
+    FrameCopied("Frame copied", false),
+    CopyFailed("Could not copy frame"),
     SnapshotFailed("Snapshot failed"),
     ClipSaved("Saved to Movies/QVR Play", false),
     ClipFailed("Clip unavailable")

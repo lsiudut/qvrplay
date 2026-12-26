@@ -68,6 +68,8 @@ internal fun Feed(session: Long, cameras: List<JSONObject>, index: Int, foregrou
     var intervalsMissing by remember { mutableStateOf(false) }
     var export by remember { mutableStateOf<Job?>(null) }
     val day = dateAt(stamp)
+    val timeline = remember(day) { TimelineWindow(day) }
+    var capturing by remember { mutableStateOf(false) }
     val ranges = days.find { it.optLong("day") == day.millis() }?.optJSONArray("ranges")?.rows().orEmpty()
     var motion by remember { mutableStateOf(true) }
     val previews = remember { android.util.LruCache<Long,android.graphics.Bitmap>(64) }
@@ -82,6 +84,30 @@ internal fun Feed(session: Long, cameras: List<JSONObject>, index: Int, foregrou
     fun toast(notice: Notice) {
         notifications.post(notice)
         Toast.makeText(context, notice.text, Toast.LENGTH_SHORT).show()
+    }
+    fun capture(copy: Boolean) {
+        // Read the displayed surface on tap, before any work is queued.
+        val bitmap = runCatching { texture?.bitmap }.getOrNull() ?: return toast(Notice.NoFrame)
+        capturing = true
+        scope.launch {
+            try {
+                if (copy) {
+                    copyFrame(context, bitmap)
+                    if (android.os.Build.VERSION.SDK_INT >= 33) notifications.post(Notice.FrameCopied)
+                    else toast(Notice.FrameCopied)
+                } else {
+                    withContext(Dispatchers.IO) { saveMedia(context, bitmap) }
+                    toast(Notice.SnapshotSaved)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                toast(if (copy) Notice.CopyFailed else Notice.SnapshotFailed)
+            } finally {
+                bitmap.recycle()
+                capturing = false
+            }
+        }
     }
     fun position(at: Long = frame.get()) = cameraPosition(start == 0L, paused || freezeFirst, at)
     fun openPicker() {
@@ -293,20 +319,16 @@ internal fun Feed(session: Long, cameras: List<JSONObject>, index: Int, foregrou
                 onClick = toggle) { Text(if (full) "Exit" else "Full screen") }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-            TextButton(onClick = { seek(0) }) { Text(if (start == 0L && !paused) "● Live" else "Live") }
-            TextButton(onClick = { seek(stamp-10000) }) { Text("−10") }
-            TextButton(onClick = {
+            TextButton(modifier = Modifier.weight(1f), contentPadding = PaddingValues(2.dp), onClick = { seek(0) }) { Text(if (start == 0L && !paused) "● Live" else "Live") }
+            TextButton(modifier = Modifier.weight(1f), contentPadding = PaddingValues(2.dp), onClick = { seek(stamp-10000) }) { Text("−10") }
+            TextButton(modifier = Modifier.weight(1f), contentPadding = PaddingValues(2.dp), onClick = {
                 if (paused) seek(frame.get()) else { stamp = frame.get(); paused = true }
             }) { Text(if (paused) "Play" else "Pause") }
-            TextButton(onClick = { seek(min(stamp+10000,System.currentTimeMillis())) }) { Text("+10") }
-            TextButton(enabled = status.isEmpty(), onClick = {
-                val bitmap = texture?.bitmap ?: return@TextButton toast(Notice.NoFrame)
-                scope.launch {
-                    val ok = runCatching { withContext(Dispatchers.IO) { saveMedia(context,bitmap) } }.isSuccess
-                    ensureActive()
-                    toast(if (ok) Notice.SnapshotSaved else Notice.SnapshotFailed)
-                }
-            }) { Text("Snap") }
+            TextButton(modifier = Modifier.weight(1f), contentPadding = PaddingValues(2.dp), onClick = { seek(min(stamp+10000,System.currentTimeMillis())) }) { Text("+10") }
+            TextButton(enabled = status.isEmpty() && !capturing, onClick = { capture(false) },
+                contentPadding = PaddingValues(2.dp), modifier = Modifier.width(48.dp)) { Text("Snap") }
+            TextButton(enabled = status.isEmpty() && !capturing, onClick = { capture(true) },
+                contentPadding = PaddingValues(2.dp), modifier = Modifier.width(48.dp)) { Text("Copy") }
         }
         if (!full) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp),verticalAlignment = Alignment.CenterVertically) {
@@ -326,7 +348,7 @@ internal fun Feed(session: Long, cameras: List<JSONObject>, index: Int, foregrou
                     }
                 }) { Text(if (export == null) "Save last 30s" else "Cancel clip") }
             }
-            Timeline(day,stamp,ranges,alarms,::seek)
+            Timeline(timeline,stamp,ranges,alarms,::seek)
             LazyColumn(Modifier.weight(1f).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 item {
                     Row(verticalAlignment = Alignment.CenterVertically) {
