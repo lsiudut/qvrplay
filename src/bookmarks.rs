@@ -84,6 +84,14 @@ impl Store {
             .filter(|b| self.cameras.contains(&b.id))
     }
 
+    pub fn for_camera(&self, id: Option<&str>) -> Value {
+        json!(
+            self.visible()
+                .filter(|b| id.is_none_or(|id| b.id == id))
+                .collect::<Vec<_>>()
+        )
+    }
+
     pub fn publish(&self) {
         emit(json!({"type":"bookmarks", "rows":self.visible().collect::<Vec<_>>()}));
     }

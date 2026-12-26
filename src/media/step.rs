@@ -68,7 +68,7 @@ impl Buffer {
 
 // QVR and MPEG-TS supply Annex B. Inspect only NAL headers before the
 // first slice. H.264 IDR and HEVC IRAP pictures are random access points.
-fn random_access(packet: &Frame) -> bool {
+pub(super) fn random_access(packet: &Frame) -> bool {
     for h in packet.bytes.windows(4) {
         if h[..3] != [0, 0, 1] {
             continue;

@@ -1,4 +1,6 @@
 #include <QApplication>
+#include "mcp.h"
+#include <QBuffer>
 #include <QAudioSink>
 #include <QElapsedTimer>
 #include <atomic>
@@ -67,6 +69,23 @@ void publishPreview(int token, QImage image) {
   auto &m = mailbox();
   QMutexLocker lock(&m.lock);
   m.previews.insert(token, std::move(image));
+}
+
+// Only the serialized agent worker uses this reserved preview slot.
+extern "C" const char *take_mcp_image() {
+  auto &m = mailbox();
+  QImage image;
+  {
+    QMutexLocker lock(&m.lock);
+    image = m.previews.take(INT_MIN);
+  }
+  QBuffer buffer;
+  buffer.open(QIODevice::WriteOnly);
+  if (image.isNull() || !image.save(&buffer, "JPEG", 86))
+    return nullptr;
+  static thread_local QByteArray encoded;
+  encoded = buffer.data().toBase64();
+  return encoded.constData();
 }
 
 class Previews final : public QQuickImageProvider {
@@ -219,6 +238,7 @@ extern "C" void enqueue_audio(int id, int64_t stamp, uint32_t rate,
 class Bridge : public QObject {
   Q_OBJECT
   QHash<int, QPointer<QVideoSink>> sinks;
+  McpServer mcp;
   QElapsedTimer uptime;
   std::unique_ptr<QAudioSink> sound;
   QIODevice *output = nullptr;
@@ -324,6 +344,12 @@ public:
     connect(qApp, &QCoreApplication::aboutToQuit, this, &Bridge::saveGrid);
   }
 
+  Q_INVOKABLE QString executable() const {
+    return qEnvironmentVariable("APPIMAGE", QCoreApplication::applicationFilePath());
+  }
+  Q_INVOKABLE bool mcpCurrent(quint64 epoch) const {
+    return epoch && epoch == mcp_generation();
+  }
   Q_INVOKABLE QString buildDetails() const {
     return QStringLiteral("%1 · %2\nQt %3\nFFmpeg %4")
         .arg(QSysInfo::kernelType(), QSysInfo::currentCpuArchitecture(),
@@ -545,6 +571,8 @@ public:
     m.frames.remove(id);
   }
   void tick() {
+    if (!mcp.update())
+      emit eventReady(QStringLiteral(R"({"type":"mcpFailed"})"));
     pumpSound();
     while (auto s = poll_event()) {
       emit eventReady(QString::fromUtf8(s));

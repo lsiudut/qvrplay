@@ -83,7 +83,12 @@ extern "C" bool sample_rgb(void *opaque, uint8_t *rgb, int width, int height,
   return ok;
 }
 
-static constexpr QSize previewBounds(256, 144);
+static QSize previewBounds(int token, QSize source) {
+  if (token != INT_MIN)
+    return source.scaled(256, 144, Qt::KeepAspectRatio);
+  return source.width() <= 1280 && source.height() <= 1280
+             ? source : source.scaled(1280, 1280, Qt::KeepAspectRatio);
+}
 extern "C" bool jpeg_preview(int token, const uint8_t *bytes, int n) {
   QBuffer input;
   input.setData(
@@ -94,7 +99,7 @@ extern "C" bool jpeg_preview(int token, const uint8_t *bytes, int n) {
   const QSize size = reader.size();
   if (size.isEmpty() || int64_t(size.width()) * size.height() > 4096 * 2304)
     return false;
-  reader.setScaledSize(size.scaled(previewBounds, Qt::KeepAspectRatio));
+  reader.setScaledSize(previewBounds(token, size));
   auto image = reader.read();
   if (image.isNull())
     return false;
@@ -130,9 +135,9 @@ template <AVHWDeviceType type> static AVBufferRef *device(bool shared) {
   return cached ? av_buffer_ref(cached.get()) : nullptr;
 }
 
-static QImage scalePreview(const AVFrame *f) {
+static QImage scalePreview(int token, const AVFrame *f) {
   const QSize size =
-      QSize(f->width, f->height).scaled(previewBounds, Qt::KeepAspectRatio);
+      previewBounds(token, QSize(f->width, f->height));
   QImage out(size, QImage::Format_RGBA8888);
   if (out.isNull())
     return {};
@@ -355,7 +360,7 @@ struct Decoder {
       f = cpu;
     }
     if (!clock && !stepping) {
-      preview = scalePreview(f);
+      preview = scalePreview(id, f);
       if (preview.isNull())
         return false;
       return true;

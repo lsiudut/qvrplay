@@ -70,6 +70,8 @@ pub struct General {
     pub show_timestamp: bool,
     pub show_bitrate: bool,
     pub live_quality: LiveQuality,
+    pub mcp: bool,
+    pub mcp_control: bool,
     pub audio: bool,
     pub hardware: bool,
     pub parallel: usize,
@@ -91,6 +93,8 @@ impl Default for General {
             show_timestamp: true,
             show_bitrate: false,
             live_quality: LiveQuality::Auto,
+            mcp: false,
+            mcp_control: false,
             audio: false,
             hardware: true,
             parallel: 4,
@@ -194,6 +198,7 @@ mod tests {
         assert_eq!(General::load(dir).theme, Theme::Dark);
         assert_eq!(General::load(dir).accent, Accent::Green);
         assert!(!General::load(dir).keep_streams);
+        assert!(!General::load(dir).mcp && !General::load(dir).mcp_control);
         assert_eq!(General::load(dir).live_quality, LiveQuality::Auto);
         assert!(General::load(dir).animations);
         assert!(General::load(dir).show_timestamp);
@@ -219,6 +224,8 @@ mod tests {
                 show_timestamp: false,
                 show_bitrate: true,
                 live_quality: LiveQuality::Sub,
+                mcp: true,
+                mcp_control: false,
                 audio: true,
                 hardware: false,
                 parallel: 3,
@@ -226,6 +233,7 @@ mod tests {
         )
         .unwrap();
         let loaded = General::load(dir);
+        assert!(loaded.mcp && !loaded.mcp_control);
         assert!(!loaded.hardware);
         assert_eq!(loaded.parallel, 3);
         assert_eq!(loaded.language, Language::Pl);

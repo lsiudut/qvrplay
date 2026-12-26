@@ -15,6 +15,7 @@ Drag cameras into the grid, double-click for fullscreen and scroll to zoom. Seek
 - **Bookmark a moment.** Right-click the timeline to flag a time for the active camera. Click a flag to replay it or open **Bookmarks** to jump across cameras and dates.
 - **Inspect a frame.** Press **Space** to pause, click **‹** or **›** to step and press **S** to save the displayed frame.
 - **Export a clip.** Choose **Clip** on an alert to select 10 seconds before and 20 seconds after it. Adjust the range and export a silent MP4.
+- **[Connect an AI client](docs/guide.md#local-mcp-access).** Optional local MCP tools can search events and sample live or recorded frames. Access is off by default.
 - **Run [local YOLO detection](docs/guide.md#local-object-detection).** Choose an ONNX model in Settings and enable detection on individual feeds.
 
 ![Four paused views with motion alerts, two bookmark flags and a 30-second clip selected for the loading bay](docs/alerts.png)

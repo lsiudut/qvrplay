@@ -12,6 +12,9 @@ ApplicationWindow {
     property bool animations: true
     property bool showTimestamp: true
     property bool showBitrate: false
+    property bool mcpEnabled: false
+    property bool mcpControl: false
+    property bool mcpFailed: false
     property bool cameraAudio: false
     property string liveQuality: "auto"
     property string themeName: "dark"
@@ -69,7 +72,7 @@ ApplicationWindow {
     property var snapshotTarget: null
 
     function saveSettings() {
-        send({op: "settings", host: host.text.trim(), hardware: hardwareAcceleration,
+        send({op: "settings", mcp: mcpEnabled, mcp_control: mcpControl, host: host.text.trim(), hardware: hardwareAcceleration,
               parallel: parallelRequests, language: language, snapshot_dir: snapshotDir,
               yolo_model: yoloModel, yolo_hardware: yoloHardware, yolo_confidence: yoloConfidence, yolo_classes: yoloClasses,
               theme: themeName, accent: accentName, keep_streams: keepStreams,
@@ -1349,6 +1352,25 @@ ApplicationWindow {
         function onEventReady(data) {
             let e = JSON.parse(data);
             switch (e.type) {
+            case "mcpFailed":
+                mcpFailed = true;
+                toast("MCP could not start. Check for another viewer.", true, "Settings");
+                break;
+            case "mcpShow":
+                if (connected && mcpEnabled && mcpControl && backend.mcpCurrent(e.epoch)) {
+                    const camera = cameras.findIndex(c => c.id === e.id);
+                    if (camera < 0)
+                        break;
+                    if (solo >= 0 && (solo !== camera || !e.fullscreen))
+                        fullscreen(solo);
+                    select(camera);
+                    day = midnight(e.stamp || Date.now(), 0);
+                    seek(e.stamp);
+                    bar.resetView();
+                    if (e.fullscreen && solo < 0)
+                        fullscreen(camera);
+                }
+                break;
             case "resources":
                 resourceButton.sample = e;
                 break;
@@ -1366,6 +1388,8 @@ ApplicationWindow {
                 animations = e.general.animations;
                 showTimestamp = e.general.show_timestamp;
                 showBitrate = e.general.show_bitrate;
+                mcpEnabled = e.general.mcp;
+                mcpControl = e.general.mcp_control;
                 cameraAudio = e.general.audio;
                 liveQuality = e.general.live_quality;
                 themeName = e.general.theme;
@@ -2053,8 +2077,9 @@ ApplicationWindow {
                 id: cameraCount
                 anchors.verticalCenter: parent.verticalCenter
                 x: Math.min((head.width - width) / 2, headerActions.x - width - 18)
-                text: head.width < 1100 ? order.length + " / " + cameras.length
-                                        : app.t("%1 viewing    /    %2 cameras").arg(order.length).arg(cameras.length)
+                text: (app.mcpEnabled && !app.mcpFailed ? "MCP   ·   " : "") +
+                      (head.width < 1130 ? order.length + " / " + cameras.length :
+                       app.t("%1 viewing    /    %2 cameras").arg(order.length).arg(cameras.length))
             }
 
             Row {
@@ -2259,6 +2284,7 @@ ApplicationWindow {
                         emptyLocal = false;
                         backend.hideGrid();
                         connected = false;
+                        mcpFailed = false;
                         indexEntries = [];
                         resetAlerts();
                         onlyGrid = false;
@@ -4653,6 +4679,9 @@ ApplicationWindow {
         id: tab
         contentItem: Txt {
             text: tab.text
+            font.pixelSize: 13
+            fontSizeMode: Text.HorizontalFit
+            minimumPixelSize: 11
             horizontalAlignment: Text.AlignHCenter
             color: tab.checked ? accentInk : muted
             font.weight: Font.DemiBold
@@ -4842,6 +4871,8 @@ ApplicationWindow {
         property bool animate: true
         property bool timestamp: true
         property bool bitrate: false
+        property bool share: false
+        property bool control: false
         property bool audio: false
         property string quality: "auto"
         property string themeChoice: "dark"
@@ -4853,7 +4884,8 @@ ApplicationWindow {
         property bool gpu: false
         property bool libraryOpen: false
         onLibraryOpenChanged: if (libraryOpen) app.send({op: "modelList"})
-        readonly property bool dirty: folder !== app.snapshotDir || selectedLanguage !== app.language ||
+        readonly property bool dirty: share !== app.mcpEnabled || control !== app.mcpControl ||
+            folder !== app.snapshotDir || selectedLanguage !== app.language ||
             gpu !== app.yoloHardware || modelFile !== app.yoloModel || confidence !== app.yoloConfidence || classes.text.trim() !== app.yoloClasses ||
             limit !== app.parallelRequests || hardware !== app.hardwareAcceleration ||
             quality !== app.liveQuality || audio !== app.cameraAudio || animate !== app.animations || timestamp !== app.showTimestamp || bitrate !== app.showBitrate ||
@@ -4872,6 +4904,10 @@ ApplicationWindow {
             app.animations = animate;
             app.showTimestamp = timestamp;
             app.showBitrate = bitrate;
+            if (share !== app.mcpEnabled || control !== app.mcpControl)
+                app.mcpFailed = false;
+            app.mcpEnabled = share;
+            app.mcpControl = share && control;
             app.cameraAudio = audio;
             app.liveQuality = quality;
             app.themeName = themeChoice;
@@ -4919,6 +4955,8 @@ ApplicationWindow {
             animate = app.animations;
             timestamp = app.showTimestamp;
             bitrate = app.showBitrate;
+            share = app.mcpEnabled;
+            control = app.mcpControl;
             audio = app.cameraAudio;
             quality = app.liveQuality;
             themeChoice = app.themeName;
@@ -4956,6 +4994,7 @@ ApplicationWindow {
                 SettingsTab { text: app.t("General") }
                 SettingsTab { text: app.t("Appearance") }
                 SettingsTab { text: "YOLO" }
+                SettingsTab { text: "MCP" }
                 SettingsTab { text: app.t("About") }
             }
 
@@ -5417,6 +5456,68 @@ ApplicationWindow {
 
             ColumnLayout {
                 visible: settingsTabs.currentIndex === 3
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                spacing: 9
+                RowLayout {
+                    Layout.fillWidth: true
+                    Txt {
+                        Layout.fillWidth: true
+                        text: app.t("Local MCP access")
+                        font.weight: Font.DemiBold
+                    }
+                    SettingSwitch {
+                        Accessible.name: app.t("Local MCP access")
+                        checked: settingsPopup.share
+                        onToggled: {
+                            settingsPopup.share = checked;
+                            if (!checked) settingsPopup.control = false;
+                        }
+                    }
+                }
+                Caption {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: app.t("While signed in, apps running as you can read cameras, events, bookmarks and live or recorded images. An AI client may send them to its provider.")
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    enabled: settingsPopup.share
+                    Txt {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        text: app.t("Allow viewer control")
+                        font.weight: Font.DemiBold
+                    }
+                    SettingSwitch {
+                        Accessible.name: app.t("Allow viewer control")
+                        checked: settingsPopup.control
+                        onToggled: settingsPopup.control = checked
+                    }
+                }
+                Caption {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: app.t("Agents can also show cameras, seek the grid and add local bookmarks.")
+                }
+                Item { Layout.fillHeight: true }
+                Caption {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    color: app.mcpFailed ? app.danger : app.accentInk
+                    text: app.mcpFailed ? app.t("MCP could not start. Check for another viewer.") :
+                          !app.mcpEnabled ? app.t("MCP is off") : !app.connected ? app.t("MCP starts after sign-in") :
+                          app.mcpControl ? app.t("MCP active · Viewer control") : app.t("MCP active · Read only")
+                }
+                Action {
+                    Layout.fillWidth: true
+                    text: app.t("Copy MCP client configuration")
+                    onClicked: backend.copyText(JSON.stringify({mcpServers: {qvrplay: {command: backend.executable(), args: ["--mcp"]}}}, null, 2))
+                }
+            }
+
+            ColumnLayout {
+                visible: settingsTabs.currentIndex === 4
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 spacing: 12

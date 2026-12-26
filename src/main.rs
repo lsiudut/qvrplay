@@ -7,6 +7,7 @@ mod demo;
 mod detection;
 mod downloads;
 mod events;
+mod mcp;
 mod media;
 mod models;
 mod mux;
@@ -28,6 +29,9 @@ use std::{
 #[derive(Default)]
 struct State {
     login: Option<Cancel>,
+    mcp: mcp::Access,
+    mcp_enabled: bool,
+    mcp_control: bool,
     q: Option<Arc<Qvr>>,
     bookmarks: Option<bookmarks::Store>,
     jobs: HashMap<i64, Cancel>,
@@ -98,6 +102,12 @@ extern "C" fn request(s: *const c_char) {
                 return;
             };
             general.apply();
+            if state.mcp_enabled != general.mcp || state.mcp_control != general.mcp_control {
+                state.mcp_enabled = general.mcp;
+                state.mcp_control = general.mcp_control;
+                let enabled = general.mcp && state.q.is_some();
+                state.mcp.configure(enabled, general.mcp_control);
+            }
             if let Some(q) = &state.q {
                 q.set_request_limit(general.parallel);
             }
@@ -162,6 +172,9 @@ extern "C" fn request(s: *const c_char) {
                             }
                         }
                         state.q = Some(q.clone());
+                        state.mcp.cameras = cams.clone();
+                        let (enabled, control) = (state.mcp_enabled, state.mcp_control);
+                        state.mcp.configure(enabled, control);
                         state.bookmarks = bookmarks;
                         emit(json!({"type":"connected","cams":cams,"emptyLocal":empty_local}));
                         if let Some(store) = &state.bookmarks {
@@ -205,6 +218,8 @@ extern "C" fn request(s: *const c_char) {
             }
         }
         "logout" => {
+            state.mcp.configure(false, false);
+            state.mcp.cameras.clear();
             state.bookmarks = None;
             state.histories.clear();
             for (_, c) in state.jobs.drain() {
@@ -347,6 +362,10 @@ unsafe extern "C" {
     fn run_ui(qml: *const c_char, window_settings: *const c_char) -> i32;
 }
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--mcp")) {
+        unsafe { mcp::mcp_main() };
+        return;
+    }
     if matches!(std::env::args().nth(1).as_deref(), Some("--version" | "-V")) {
         println!("QVR Play {}", env!("QVRPLAY_VERSION"));
         return;
@@ -381,6 +400,11 @@ fn main() {
         qvr::install_fixture(demo::response);
     }
     let general = settings::General::startup();
+    {
+        let mut state = STATE.lock().unwrap();
+        state.mcp_enabled = general.mcp;
+        state.mcp_control = general.mcp_control;
+    }
     let polish: Value =
         serde_json::from_str(include_str!("../ui/pl.json")).expect("Polish catalog");
     emit(
@@ -397,6 +421,8 @@ fn main() {
         String::from("import QtTest as Test\n")
             + source.trim_end().strip_suffix('}').unwrap()
             + &include_str!("../tests/smoke.qml").replace("OUTPUT_DIR", &json!(dir).to_string())
+    } else if *demo::ENABLED && std::env::var_os("QVRPLAY_TEST_MCP").is_some() {
+        source.trim_end().strip_suffix('}').unwrap().to_owned() + include_str!("../tests/mcp.qml")
     } else if *demo::ENABLED
         && let Ok(provider) = std::env::var("QVRPLAY_TEST_PROVIDER")
     {

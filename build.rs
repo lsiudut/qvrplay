@@ -68,6 +68,7 @@ fn version() {
 
 fn main() {
     version();
+    println!("cargo:rerun-if-changed=ui/mcp.h");
     println!("cargo:rerun-if-changed=ui/bridge.cpp");
     println!("cargo:rerun-if-changed=ui/decoder.cpp");
     println!("cargo:rerun-if-changed=ui/mux.cpp");
@@ -135,6 +136,7 @@ fn unix_libraries(build: &mut cc::Build) {
         "Qt6Widgets",
         "Qt6Quick",
         "Qt6Multimedia",
+        "Qt6Network",
         "libavformat",
         "libavcodec",
         "libavutil",

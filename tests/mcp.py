@@ -1,0 +1,84 @@
+"""Offline desktop MCP integration test. Build with cargo build --features smoke first."""
+import base64
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+
+app = "target/debug/qvrplay"
+with tempfile.TemporaryDirectory() as runtime:
+    env = dict(os.environ, XDG_RUNTIME_DIR=runtime, QT_QPA_PLATFORM="offscreen",
+               QVRPLAY_SOFTWARE="1", QT_QUICK_BACKEND="software", QVRPLAY_TEST_MCP="1")
+    client = subprocess.Popen([app, "--mcp"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    viewer = None
+
+    def rpc(method, params=None, notify=False):
+        msg = dict(jsonrpc="2.0", method=method, params=params or {})
+        if not notify:
+            msg["id"] = 42
+        print(json.dumps(msg), file=client.stdin, flush=True)
+        if not notify:
+            response = json.loads(client.stdout.readline())
+            assert response["id"] == 42
+            return response
+
+    def call(name, **args):
+        return rpc("tools/call", dict(name=name, arguments=args))["result"]
+
+    def data(name, **args):
+        result = call(name, **args)
+        assert not result.get("isError"), result
+        return json.loads(result["content"][0]["text"])
+
+    def wait_for_access(control):
+        for _ in range(150):
+            result = call("list_cameras")
+            if not result.get("isError"):
+                obj = json.loads(result["content"][0]["text"])
+                if obj["viewer_control"] == control:
+                    return obj
+            time.sleep(.1)
+        raise AssertionError(result)
+
+    try:
+        version = "2025-06-18"
+        assert rpc("initialize", dict(protocolVersion=version))["result"]["protocolVersion"] == version
+        rpc("notifications/initialized", notify=True)
+        assert rpc("ping")["result"] == {}
+        assert len(rpc("tools/list")["result"]["tools"]) == 9
+        assert call("list_cameras")["isError"]
+        viewer = subprocess.Popen([app, "--demo"], env=env)
+        info = wait_for_access(False)
+        assert len(info["cameras"]) == 4
+        at = info["now"] - 60000
+        assert call("snapshot", camera="unknown")["isError"]
+        assert call("show_camera", camera="demo1")["isError"]
+        assert call("add_bookmark", camera="demo1", at=at)["isError"]
+        assert rpc("tools/call", dict(name="snapshot", arguments=dict(camera="demo1", path="/tmp/file")))["error"]["code"] == -32602
+        assert rpc("tools/call", dict(name="watch_camera", arguments=dict(camera="demo1", count=300)))["error"]["code"] == -32602
+        wait_for_access(True)
+        assert "entries" in data("list_events")
+        assert "states" in data("camera_health")
+        assert data("recordings", camera="demo1", start=at, end=at+3000)["id"] == "demo1"
+        for name, args, expected in [("snapshot", {}, 1), ("watch_camera", dict(at=at, count=2), 2),
+                                     ("watch_camera", dict(count=2, interval_ms=1000), 2)]:
+            result = call(name, camera="demo1", **args)
+            assert not result.get("isError"), result
+            images = [base64.b64decode(item["data"], validate=True)
+                      for item in result["content"] if item["type"] == "image"]
+            assert len(images) == expected
+            assert all(img.startswith(b"\xff\xd8") and img.endswith(b"\xff\xd9") for img in images)
+        assert data("add_bookmark", camera="demo1", at=at)["saved"]
+        assert data("list_bookmarks") == [dict(id="demo1", stamp=at)]
+        assert data("show_camera", camera="demo1", at=at)["queued"]
+        assert viewer.wait(timeout=10) == 0
+        assert call("list_cameras")["isError"]
+        print("Desktop MCP demo passed")
+    finally:
+        client.stdin.close()
+        if viewer and viewer.poll() is None:
+            viewer.terminate()
+            viewer.wait()
+        client.wait(timeout=5)

@@ -538,3 +538,87 @@ fn decoding_previews_survives_unsupported_hardware_profiles() {
         }
     }
 }
+
+fn live_keyframe(q: &Qvr, id: &str, cancel: &Cancel, slot: i32) -> Result<()> {
+    let mut reader = q.direct(id, 0, cancel)?;
+    let mut packets = crate::qvr::PacketReader::new("Live");
+    let start = Instant::now();
+    for _ in 0..180 {
+        ensure!(
+            !cancel.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(5),
+            "Live timeout"
+        );
+        let Some(f) = packets.read(&mut reader)? else {
+            continue;
+        };
+        if !step::random_access(&f) {
+            continue;
+        }
+        let decoder =
+            Decoder(unsafe { create_preview(slot, crate::settings::hardware_enabled(), 0) });
+        ensure!(
+            unsafe {
+                frame_packet(
+                    decoder.0,
+                    f.bytes.as_ptr(),
+                    f.bytes.len().try_into()?,
+                    0,
+                    f.hevc,
+                ) && finish_preview(decoder.0)
+            },
+            "No live frame"
+        );
+        return Ok(());
+    }
+    bail!("No keyframe")
+}
+
+// A single MCP call runs at a time. This negative token never enters the
+// viewer's generation space. Take the image immediately after publishing it.
+pub fn agent_frame(q: &Qvr, id: &str, at: Option<i64>, cancel: &Cancel) -> Result<String> {
+    unsafe extern "C" {
+        fn take_mcp_image() -> *const std::ffi::c_char;
+    }
+    const SLOT: i32 = i32::MIN;
+    if let Some(t) = at {
+        q.thumbnail(
+            &json!({"id":id,"stamp":t}),
+            cancel,
+            |jpg| preview_jpeg(SLOT, jpg),
+            |stamp, archive| preview_recording(SLOT, stamp, archive, cancel),
+        )?;
+    } else if !q
+        .snapshot(id, None, cancel)
+        .is_ok_and(|jpg| preview_jpeg(SLOT, &jpg))
+        && (cancel.load(Ordering::Acquire)
+            || !q.preview_delay().is_zero()
+            || live_keyframe(q, id, cancel, SLOT).is_err())
+    {
+        // Some accounts can watch live but cannot use the snapshot endpoint.
+        // Fetch one segment without disturbing any grid decoder or replay clock.
+        ensure!(
+            !cancel.load(Ordering::Acquire) && q.preview_delay().is_zero(),
+            "Busy"
+        );
+        let mut url = q.live(id, 0, cancel)?;
+        let (_, part) = q
+            .playlist(&mut url, cancel)?
+            .pop()
+            .context("No live segments")?;
+        let data = q.segment(part, cancel)?;
+        let decoder =
+            Decoder(unsafe { create_preview(SLOT, crate::settings::hardware_enabled(), 0) });
+        ensure!(
+            unsafe {
+                transport_stream(decoder.0, data.as_ptr(), data.len().try_into()?)
+                    && finish_preview(decoder.0)
+            },
+            "No live frame"
+        );
+    }
+    let ptr = unsafe { take_mcp_image() };
+    ensure!(!ptr.is_null(), "JPEG encoding failed");
+    Ok(unsafe { std::ffi::CStr::from_ptr(ptr) }
+        .to_str()?
+        .to_owned())
+}
