@@ -71,6 +71,7 @@
         property int stage: -3
         property int qualityStep: 0
         property int alarmStep: 0
+        property int drawingStep: 0
         property double alarmStamp: 0
         property int zoomToken: 0
         property int peerToken: 0
@@ -839,8 +840,48 @@
             }
             if (stage === 28) {
                 check(pausedAt < beforeStep && !stepJob, "Live previous frame");
+                const tile = tiles.itemAt(1);
+                if (drawingStep === 0) {
+                    fullscreen(1);
+                    drawingStep++;
+                    interval = 150;
+                    return;
+                }
+                if (drawingStep === 1) {
+                    const toolbar = tile.children.find(c => c.objectName === "markupTools").item;
+                    check(!!toolbar, "Fullscreen paused drawing controls");
+                    const panel = {contentItem: toolbar};
+                    function draw(tool, x, y, endX, endY) {
+                        clickControl(panel, tool);
+                        pointerEvents.mousePress(tile, x, y, Qt.LeftButton, Qt.NoModifier, 1);
+                        pointerEvents.mouseMove(tile, endX, endY, 1, Qt.LeftButton, Qt.NoModifier);
+                        pointerEvents.mouseRelease(tile, endX, endY, Qt.LeftButton, Qt.NoModifier, 1);
+                    }
+                    const w = tile.width, h = tile.height;
+                    draw("Box", w*.35, h*.35, w*.55, h*.62);
+                    check(tile.marks.length === 1 && tile.marks[0].type === "box", "Draw box");
+                    clickControl(panel, "Undo");
+                    check(!tile.marks.length, "Undo box");
+                    clickControl(panel, "Red");
+                    draw("Arrow", w*.7, h*.65, w*.58, h*.52);
+                    check(tile.marks.length === 1 && tile.marks[0].color === "red", "Draw arrow");
+                    clickControl(panel, "Yellow");
+                    draw("Box", w*.35, h*.35, w*.55, h*.62);
+                    snapshot(1, true);
+                    check(tile.snapshotResult === 1 && !backend.clipboardMatchesFrame(tile.token), "Copy drawings");
+                    drawingStep++;
+                    return;
+                }
+                if (drawingStep === 2) {
+                    drawingStep++;
+                    scene.grabToImage(r => check(r.saveToFile(dir + "/drawing.png"), "Drawing screenshot"));
+                    return;
+                }
+                fullscreen(1);
+                interval = 1100; // Original delay for the live handoff before the next test.
                 const held = pausedAt;
                 pause();
+                check(!tile.marks.length, "Resume clears drawings");
                 check(!pausedAt && app.start === held && backend.frameTime(tiles.itemAt(1).token) === held,
                       "Resume at paused time");
             }

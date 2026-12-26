@@ -127,7 +127,9 @@ fn execute(epoch: u64, params: &Value) -> Result<Value> {
                     emit(json!({
                         "type":"mcpShow","epoch":epoch,"request":request,"wait":receiver.is_some(),
                         "id":id,"stamp":at.unwrap_or(0),"fullscreen":args["fullscreen"],
-                        "paused":args["paused"],"keep":args["keep_time"]==true,
+                        "paused":if protocol::needs_still(&args) {json!(true)} else {args["paused"].clone()},
+                        "marks":args["annotations"],"window":args["snapshot_window"],
+                        "keep":args["keep_time"]==true,
                         "zoom":args["zoom"],"x":args["center_x"],"y":args["center_y"]
                     }));
                     // The UI needs STATE to open streams and deliver the acknowledgement.

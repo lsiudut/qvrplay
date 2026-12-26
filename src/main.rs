@@ -450,8 +450,11 @@ fn main() {
         String::from("import QtTest as Test\n")
             + source.trim_end().strip_suffix('}').unwrap()
             + &include_str!("../tests/smoke.qml").replace("OUTPUT_DIR", &json!(dir).to_string())
-    } else if *demo::ENABLED && std::env::var_os("QVRPLAY_TEST_MCP").is_some() {
-        source.trim_end().strip_suffix('}').unwrap().to_owned() + include_str!("../tests/mcp.qml")
+    } else if *demo::ENABLED
+        && let Ok(dir) = std::env::var("QVRPLAY_TEST_MCP")
+    {
+        source.trim_end().strip_suffix('}').unwrap().to_owned()
+            + &include_str!("../tests/mcp.qml").replace("OUTPUT_DIR", &json!(dir).to_string())
     } else if *demo::ENABLED
         && let Ok(provider) = std::env::var("QVRPLAY_TEST_PROVIDER")
     {

@@ -151,13 +151,22 @@ For an investigation, call `show_camera` with the camera ID and time of interest
   "zoom": 3.5,
   "center_x": 0.72,
   "center_y": 0.38,
-  "wait_for_frame": true
+  "wait_for_frame": true,
+  "snapshot_window": true,
+  "annotations": [
+    {"type":"box", "x1":0.65, "y1":0.31, "x2":0.78, "y2":0.46},
+    {"type":"arrow", "color":"cyan", "x1":0.59, "y1":0.49, "x2":0.64, "y2":0.42}
+  ]
 }
 ```
 
 With `paused: true`, the viewer looks for the last frame at or before `at` in the available recording near that time. In live view it freezes the first available frame. To pan or zoom without moving the playhead, omit `at` and set `keep_time: true`. Add `paused: false` to resume.
 
 By default the tool returns `{"queued":true}` immediately. With `wait_for_frame: true`, it waits up to 15 seconds for the selected camera and a window frame swap. A successful response includes `displayed`, `requested_time` (null if omitted), `actual_frame_time` in Unix milliseconds, `paused`, `fullscreen`, `zoom` and the effective image center. The other cameras may still be loading. Missing video, an interrupted selection or a timeout can produce a tool error. A minimized window may need to be restored to present a frame.
+
+Use `snapshot_window: true` to open a separate window with the whole paused image, even if the viewer is zoomed in. Set it to false to close the window. Annotations use coordinates from 0 to 1 in the original image, starting at the top left. An arrow points from the first point to the second. A box uses opposite corners. Choose `yellow` (default), `red`, `cyan` or `green`. A window or a nonempty drawing list implies pause.
+
+To edit the current frame, send `keep_time: true` and an `annotations` array of up to 32 shapes. The array replaces existing drawings, including manual edits. Omit it to preserve the drawings or send `[]` to clear them. The viewer reports `annotation_count` and `snapshot_window` when you wait for a frame. The desktop save and copy actions include drawings. The separate MCP `snapshot` tool samples the recorder directly.
 
 ## Camera health
 
@@ -208,6 +217,7 @@ On Linux, the GPU meter shows idle capacity on the first active DRM card reporti
 
 - Click cameras or drag them into the grid. Drag a tile to swap positions. Click a tile to make it the active export camera. The highlighted border identifies it.
 - Double-click a tile or use F11 to enter single-camera full screen. The timeline, calendar and bookmark list focus on that camera. Scroll over the timeline to zoom and Shift+scroll or swipe horizontally to pan. A seek keeps the grid synchronized when Escape restores it. Scroll over video to zoom up to 8× and drag to pan. Zoom out to rearrange.
+- Pause a fullscreen camera and select **Arrow** or **Box**, choose a color and drag on the picture. Select the same tool again to pan. **Undo** or Ctrl+Z removes the last drawing. **Clear** removes all of them. **Pop out** opens the full image in a separate window. Saving or copying a snapshot includes the drawings at the frame’s original resolution. Resuming, seeking or stepping clears them and closes the snapshot window.
 - When you zoom in on a fullscreen camera, a miniature in the lower right shows the entire frame. Drag the highlighted rectangle to pan or click elsewhere in the miniature to jump there. Scroll back to 1× to hide the miniature. It uses the same video frames as the main view during live viewing and replay.
 - A live tile smaller than 850 × 600 physical pixels requests stream 1. Larger or magnified tiles request stream 0. If the substream fails, the client tries the main stream. The tile shows which decoder produced its frames.
 - Click the timeline to seek all visible cameras to a common wall-clock time. When a recording ends or skips over a gap, its tile goes black to avoid showing an outdated frame. **J** jumps back ten seconds, including from live video. **L** jumps ahead ten seconds and returns to live at the current time. Live returns to today. Dates use the desktop's local timezone and actual midnight boundaries.

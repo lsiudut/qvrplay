@@ -231,7 +231,7 @@ ApplicationWindow {
         if (snapshotBusy || !tile?.watching)
             return;
         tile.snapshotResult = 0;
-        if (!tile.hasFrame || !backend.capture(tile.token, i + 1)) {
+        if (!tile.hasFrame || !backend.capture(tile.token, i + 1, tile.marks)) {
             tile.snapshotFeedback(false);
             toast("No frame to save", true, "Snapshot");
             return;
@@ -1092,6 +1092,70 @@ ApplicationWindow {
         }
     }
 
+    ApplicationWindow {
+        id: stillWindow
+        property var sourceTile: null
+        transientParent: app
+        title: app.t("Snapshot") + " · " + (sourceTile?.modelData.name || "")
+        color: app.panel
+        font: app.font
+        width: 900
+        height: 565
+        minimumWidth: 620
+        minimumHeight: 340
+
+        function present(tile) {
+            if (!still.freeze(tile.frameSink))
+                return false;
+            sourceTile = tile;
+            show();
+            raise();
+            return true;
+        }
+
+        onVisibleChanged: if (!visible) {
+            sourceTile = null;
+            still.freeze(null);
+        }
+        Shortcut { sequence: "Escape"; onActivated: stillWindow.hide() }
+        Shortcut { sequence: "Space"; onActivated: app.pause(); autoRepeat: false }
+        Shortcut { sequence: "S"; onActivated: app.snapshot(stillWindow.sourceTile.index); autoRepeat: false }
+        Shortcut { sequence: "Ctrl+C"; onActivated: app.snapshot(stillWindow.sourceTile.index, true) }
+        Rectangle {
+            anchors.fill: parent
+            anchors.bottomMargin: 56
+            color: "black"
+            FrameMarks {
+                id: still
+                anchors.fill: parent
+                marks: stillWindow.sourceTile?.marks ?? []
+            }
+        }
+        RowLayout {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.margins: 11
+            spacing: 8
+            Txt {
+                Layout.fillWidth: true
+                elide: Text.ElideRight
+                text: stillWindow.sourceTile ? Qt.formatDateTime(new Date(backend.frameTime(stillWindow.sourceTile.token)), "yyyy-MM-dd HH:mm:ss.zzz") : ""
+            }
+            Action {
+                text: app.t("Copy")
+                enabled: !app.snapshotBusy
+                onClicked: app.snapshot(stillWindow.sourceTile.index, true)
+            }
+            Action {
+                text: app.t("Save snapshot")
+                enabled: !app.snapshotBusy
+                onClicked: app.snapshot(stillWindow.sourceTile.index)
+            }
+            Action { text: app.t("Resume all"); primary: true; onClicked: app.pause() }
+        }
+    }
+
     property var agentView: null
 
     function showForAgent(e) {
@@ -1126,8 +1190,11 @@ ApplicationWindow {
         tile.zoom = e.zoom ?? tile.zoom;
         // The tile clamps the crop once its first frame and layout are ready.
         tile.focusPoint = Qt.point(e.x ?? tile.focusPoint.x, e.y ?? tile.focusPoint.y);
-        if (e.wait || (e.paused && !pausedAt)) {
+        if (e.window === false)
+            stillWindow.hide();
+        if (e.wait || (e.paused && !pausedAt) || e.marks || e.window) {
             agentView = {request: e.request, epoch: e.epoch, wait: e.wait, requested: e.stamp || null,
+                         marks: e.marks, window: e.window,
                          camera: camera, solo: solo, revision: revision, pause: e.paused ?? !!pausedAt,
                          resumeStamp: resumeStamp, held: pausedAt, until: backend.elapsed() + 14500};
             checkAgentView(false);
@@ -1168,18 +1235,26 @@ ApplicationWindow {
                 pause();
                 view.held = pausedAt;
             }
+            if (!view.applied) {
+                if (view.marks)
+                    tile.marks = view.marks;
+                if (view.window && !stillWindow.present(tile))
+                    return finishAgentView({error: "Could not open snapshot window"});
+                view.applied = true;
+            }
             if (!view.wait)
                 return finishAgentView({});
             if (wall.expansion !== (solo >= 0 ? 1 : 0))
                 return;
             view.token = tile.token;
             view.frame = stamp;
-            backend.confirmView(view.request);
+            backend.confirmView(view.request, view.window ? stillWindow : app);
         } else if (presented) {
             if (view.token !== tile.token || view.pause !== !!pausedAt || (pausedAt && stamp !== view.frame))
                 return finishAgentView({error: "Playback changed before presentation"});
             finishAgentView({displayed: true, requested_time: view.requested, actual_frame_time: view.frame,
                              paused: !!pausedAt, fullscreen: solo >= 0, zoom: tile.zoom,
+                             snapshot_window: stillWindow.sourceTile === tile, annotation_count: tile.marks.length,
                              center_x: tile.centerX, center_y: tile.centerY});
         }
     }
@@ -2394,6 +2469,9 @@ ApplicationWindow {
                         c.lineTo(16, 17);
                     }
                     onClicked: {
+                        if (solo >= 0)
+                            fullscreen(solo);
+                        stillWindow.hide();
                         order = [];
                         active = -1;
                         send({
@@ -2718,6 +2796,7 @@ ApplicationWindow {
 
                     onCanDetectChanged: if (!canDetect) clearDetections()
                     onTokenChanged: {
+                        if (marks.length || stillWindow.sourceTile === tile) resetMarks();
                         resetMonitor();
                         if (sampleJob) clearDetections();
                     }
@@ -2810,6 +2889,26 @@ ApplicationWindow {
                     // Store the focus in image coordinates, excluding letterboxing.
                     // Recompute the crop when resizing, switching streams or going fullscreen.
                     property point focusPoint: Qt.point(0.5, 0.5)
+                    readonly property var frameSink: video.videoSink
+                    property var marks: []
+                    property var draft: null
+                    property string drawing: ""
+                    property string penColor: "yellow"
+                    readonly property bool editable: app.pausedAt > 0 && app.solo === index && expanded === 1 &&
+                                                     hasFrame && !loadingView && !status
+                    function resetMarks() {
+                        if (stillWindow.sourceTile === tile)
+                            stillWindow.hide();
+                        if (marks.length)
+                            marks = [];
+                        draft = null;
+                        drawing = "";
+                    }
+                    onEditableChanged: if (!editable) {
+                        draft = null;
+                        drawing = "";
+                    }
+                    onStepTokenChanged: if (stepToken) resetMarks()
                     readonly property rect picture: video.contentRect
                     readonly property real fractionX: Math.min(1, viewport.width / Math.max(1, picture.width * zoom))
                     readonly property real fractionY: Math.min(1, viewport.height / Math.max(1, picture.height * zoom))
@@ -3046,6 +3145,7 @@ ApplicationWindow {
                     }
 
                     Connections {
+                        function onPausedAtChanged() { tile.resetMarks() }
                         function onRevisionChanged() {
                             if (tile.watching)
                                 restart.restart();
@@ -3089,6 +3189,17 @@ ApplicationWindow {
                                 anchors.fill: parent
                                 visible: GraphicsInfo.api === GraphicsInfo.Software
                                 source: visible ? video.videoSink : null
+                            }
+
+                            Loader {
+                                active: tile.marks.length > 0 || !!tile.draft
+                                x: tile.picture.x
+                                y: tile.picture.y
+                                width: tile.picture.width
+                                height: tile.picture.height
+                                sourceComponent: FrameMarks {
+                                    marks: tile.draft ? tile.marks.concat([tile.draft]) : tile.marks
+                                }
                             }
 
                         }
@@ -3281,6 +3392,48 @@ ApplicationWindow {
                     }
 
                     MouseArea {
+                        id: drawingArea
+                        anchors.fill: parent
+                        enabled: tile.editable && !!tile.drawing
+                        cursorShape: Qt.CrossCursor
+                        onWheel: w => w.accepted = false
+
+                        function point(m) {
+                            const p = mapToItem(pictureLayer, m.x, m.y);
+                            return Qt.point((p.x - tile.picture.x) / tile.picture.width,
+                                            (p.y - tile.picture.y) / tile.picture.height);
+                        }
+                        function extend(m) {
+                            if (!tile.draft)
+                                return;
+                            const p = point(m);
+                            tile.draft = Object.assign({}, tile.draft, {
+                                x2: Math.min(1, Math.max(0, p.x)), y2: Math.min(1, Math.max(0, p.y))
+                            });
+                        }
+                        onPressed: m => {
+                            const p = point(m);
+                            if (p.x < 0 || p.y < 0 || p.x > 1 || p.y > 1)
+                                return;
+                            tile.draft = {type: tile.drawing, color: tile.penColor,
+                                          x1: p.x, y1: p.y, x2: p.x, y2: p.y};
+                        }
+                        onPositionChanged: m => extend(m)
+                        onReleased: m => {
+                            extend(m);
+                            const d = tile.draft;
+                            if (!d)
+                                return;
+                            const dx = Math.abs(d.x2 - d.x1) * tile.picture.width * tile.zoom;
+                            const dy = Math.abs(d.y2 - d.y1) * tile.picture.height * tile.zoom;
+                            if (d.type === "box" ? Math.min(dx, dy) >= 3 : Math.hypot(dx, dy) >= 6)
+                                tile.marks = tile.marks.concat([d]);
+                            tile.draft = null;
+                        }
+                        onCanceled: tile.draft = null
+                    }
+
+                    MouseArea {
                         anchors.fill: parent
                         acceptedButtons: Qt.RightButton
                         onWheel: wheel => wheel.accepted = false
@@ -3288,6 +3441,77 @@ ApplicationWindow {
                             app.active = tile.index;
                             feedMenu.camera = tile;
                             feedMenu.popup(mapToItem(app.contentItem, m.x, m.y));
+                        }
+                    }
+
+                    Loader {
+                        objectName: "markupTools"
+                        active: tile.editable
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.top: parent.top
+                        anchors.topMargin: 48
+                        sourceComponent: Rectangle {
+                            width: tools.implicitWidth + 12
+                            height: 46
+                            radius: 11
+                            color: app.panel
+                            border.color: app.line
+                            Shortcut {
+                                sequence: "Ctrl+Z"
+                                enabled: tile.marks.length > 0
+                                onActivated: tile.marks = tile.marks.slice(0, -1)
+                            }
+                            Row {
+                                id: tools
+                                anchors.centerIn: parent
+                                spacing: 4
+                                Action {
+                                    Accessible.name: app.t("Arrow")
+                                    text: "↗  " + Accessible.name
+                                    primary: tile.drawing === "arrow"
+                                    onClicked: tile.drawing = primary ? "" : "arrow"
+                                }
+                                Action {
+                                    Accessible.name: app.t("Box")
+                                    text: "□  " + Accessible.name
+                                    primary: tile.drawing === "box"
+                                    onClicked: tile.drawing = primary ? "" : "box"
+                                }
+                                Repeater {
+                                    model: ["yellow", "red", "cyan", "green"]
+                                    delegate: ToolButton {
+                                        required property string modelData
+                                        required property int index
+                                        width: 28
+                                        height: 34
+                                        Accessible.name: app.t(["Yellow", "Red", "Cyan", "Green"][index])
+                                        onClicked: tile.penColor = modelData
+                                        background: Rectangle {
+                                            anchors.centerIn: parent
+                                            width: 22
+                                            height: 22
+                                            radius: 11
+                                            color: ["#ffda37", "#ff5454", "#41ecff", "#65fa92"][parent.index]
+                                            border.color: app.ink
+                                            border.width: tile.penColor === parent.modelData ? 3 : 0
+                                        }
+                                    }
+                                }
+                                Action {
+                                    text: app.t("Undo")
+                                    enabled: tile.marks.length > 0
+                                    onClicked: tile.marks = tile.marks.slice(0, -1)
+                                }
+                                Action {
+                                    text: app.t("Clear")
+                                    enabled: tile.marks.length > 0
+                                    onClicked: tile.marks = []
+                                }
+                                Action {
+                                    text: app.t("Pop out")
+                                    onClicked: if (!stillWindow.present(tile)) app.toast("No frame to save", true, "Snapshot")
+                                }
+                            }
                         }
                     }
 

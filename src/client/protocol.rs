@@ -27,6 +27,18 @@ pub fn tools() -> Value {
         json!({"type":"integer","minimum":1,"description":"Unix milliseconds, no later than now"});
     let start = json!({"type":"integer","minimum":1,"description":"Start in Unix milliseconds"});
     let end = json!({"type":"integer","minimum":1,"description":"End in Unix milliseconds, at most 25 hours after start"});
+    let coord = json!({"type":"number","minimum":0,"maximum":1});
+    let annotations = json!({
+        "type":"array","maxItems":32,
+        "description":"Replace drawings on the paused frame. Normalized original image coordinates from top left. Arrow tail (x1,y1) to tip (x2,y2), or opposite box corners. [] clears. Implies paused when nonempty.",
+        "items":{"type":"object","additionalProperties":false,
+          "required":["type","x1","y1","x2","y2"],
+          "properties":{
+            "type":{"type":"string","enum":["arrow","box"]},
+            "color":{"type":"string","enum":["yellow","red","cyan","green"],"default":"yellow"},
+            "x1":coord,"y1":coord,"x2":coord,"y2":coord
+          }}
+    });
     let tool = |name: &str, description: &str, properties: Value, required: &[&str], read: bool| {
         json!({"name":name,"description":description,
           "inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},
@@ -95,6 +107,8 @@ pub fn tools() -> Value {
             json!({"camera":camera,"at":stamp,
                 "keep_time":{"type":"boolean","description":"Keep current playback and fullscreen state unless overridden. Cannot combine with at."},
                 "fullscreen":{"type":"boolean"},
+                "annotations":annotations,
+                "snapshot_window":{"type":"boolean","description":"Show a separate full-image snapshot window for this camera. True implies paused. False closes it."},
                 "paused":{"type":"boolean","description":"Pause the grid on the frame at or before at, or freeze the displayed frame for live or keep_time. False resumes playback."},
                 "wait_for_frame":{"type":"boolean","description":"Wait up to 15 seconds for the viewer to present a frame and report actual_frame_time in Unix ms. Otherwise return queued immediately."},
                 "zoom":{"type":"number","minimum":1,"maximum":8,"description":"Absolute magnification. Use 1 to fit."},
@@ -116,6 +130,40 @@ pub fn validate<'a>(list: &Value, params: &'a Value) -> Result<(&'a str, Value)>
         .find(|t| t["name"] == name)
         .context("Unknown tool")?["inputSchema"];
     let args = params.get("arguments").cloned().unwrap_or(json!({}));
+    validate_object(spec, &args)?;
+    if let Some(marks) = args["annotations"].as_array() {
+        for mark in marks {
+            let dx = mark["x1"].as_f64() != mark["x2"].as_f64();
+            let dy = mark["y1"].as_f64() != mark["y2"].as_f64();
+            ensure!(
+                if mark["type"] == "box" {
+                    dx && dy
+                } else {
+                    dx || dy
+                },
+                "Empty annotation"
+            );
+        }
+    }
+    ensure!(
+        args["paused"] != false || !needs_still(&args),
+        "Drawings and snapshot windows require a paused frame"
+    );
+    ensure!(
+        args["keep_time"] != true || args.get("at").is_none(),
+        "Choose at or keep_time"
+    );
+    Ok((name, args))
+}
+
+pub fn needs_still(args: &Value) -> bool {
+    args["snapshot_window"] == true
+        || args["annotations"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty())
+}
+
+fn validate_object(spec: &Value, args: &Value) -> Result<()> {
     for key in spec["required"].as_array().into_iter().flatten() {
         ensure!(
             args.get(key.as_str().unwrap()).is_some(),
@@ -125,6 +173,17 @@ pub fn validate<'a>(list: &Value, params: &'a Value) -> Result<(&'a str, Value)>
     for (key, value) in args.as_object().context("Expected an argument object")? {
         let field = &spec["properties"][key];
         let valid = match field["type"].as_str() {
+            Some("array") => {
+                let items = value.as_array().context("Expected an annotation list")?;
+                ensure!(
+                    items.len() <= field["maxItems"].as_u64().unwrap() as usize,
+                    "Too many annotations"
+                );
+                for item in items {
+                    validate_object(&field["items"], item)?;
+                }
+                true
+            }
             Some("string") => value.as_str().is_some_and(|s| !s.is_empty()),
             Some("boolean") => value.is_boolean(),
             Some("number") => value.as_f64().is_some_and(|n| {
@@ -144,11 +203,7 @@ pub fn validate<'a>(list: &Value, params: &'a Value) -> Result<(&'a str, Value)>
             "Invalid tool argument"
         );
     }
-    ensure!(
-        args["keep_time"] != true || args.get("at").is_none(),
-        "Choose at or keep_time"
-    );
-    Ok((name, args))
+    Ok(())
 }
 
 pub fn text(v: Value) -> Value {
@@ -377,6 +432,35 @@ mod tests {
             rpc(req("settings"), &mut ready).unwrap()["error"]["code"],
             -32601
         );
+    }
+
+    #[test]
+    fn annotations_validate_every_shape_before_dispatch() {
+        let tools = tools();
+        let valid = |marks: Value, paused: bool| {
+            validate(&tools, &json!({
+            "name":"show_camera","arguments":{"camera":"a","paused":paused,"annotations":marks}
+        })).is_ok()
+        };
+        let arrow = json!({"type":"arrow","x1":0,"x2":1,"y1":0.2,"y2":0.2});
+        assert!(valid(json!([arrow]), true));
+        assert!(valid(json!([]), false));
+        assert!(!valid(json!([arrow]), false));
+        assert!(!valid(json!(vec![arrow.clone(); 33]), true));
+        assert!(!valid(json!([arrow, {}]), true));
+        for (key, value) in [
+            ("type", json!("box")),
+            ("type", json!("circle")),
+            ("color", json!("invalid")),
+            ("x1", json!(1.1)),
+            ("x2", json!(0)),
+            ("y1", json!("0")),
+            ("extra", json!(null)),
+        ] {
+            let mut bad = arrow.clone();
+            bad[key] = value;
+            assert!(!valid(json!([bad]), true));
+        }
     }
 
     #[test]

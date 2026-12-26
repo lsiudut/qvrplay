@@ -1,6 +1,16 @@
     // Offline integration test. Start without access, then grant read-only
     // and finally allow control. A successful grid seek signs the viewer out.
+    property bool checkedSnapshot: false
     onAgentViewChanged: {
+        if (!agentView && stillWindow.visible && !checkedSnapshot) {
+            checkedSnapshot = true;
+            const tile = stillWindow.sourceTile;
+            snapshot(tile.index, true);
+            if (tile.snapshotResult !== 1 || backend.clipboardMatchesFrame(tile.token))
+                Qt.exit(3);
+            snapshotDir = OUTPUT_DIR;
+            snapshot(tile.index);
+        }
         if (agentView?.camera === 3)
             Qt.callLater(() => app.select(0));
     }

@@ -18,6 +18,8 @@
 #include <QIcon>
 #include <QMutex>
 #include <QPainter>
+#include <QPainterPath>
+#include <QVariantList>
 #include <QPointer>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -98,6 +100,74 @@ public:
     if (size)
       *size = image.size();
     return image;
+  }
+};
+
+// One painter for the zoomable overlay, the detached still and full-size PNGs.
+// Coordinates always refer to the unzoomed image, excluding letterboxing.
+static void drawMarks(QPainter &p, const QRectF &rect, const QVariantList &marks) {
+  p.save();
+  p.setRenderHint(QPainter::Antialiasing);
+  p.setClipRect(rect);
+  p.translate(rect.topLeft());
+  const qreal stroke = qMax(2.0, qMin(rect.width(), rect.height()) / 180.);
+  for (const auto &item : marks) {
+    const auto m = item.toMap();
+    const QPointF a(m["x1"].toDouble() * rect.width(), m["y1"].toDouble() * rect.height());
+    const QPointF b(m["x2"].toDouble() * rect.width(), m["y2"].toDouble() * rect.height());
+    const auto name = m["color"].toString();
+    const QColor color(name == "red" ? "#ff5454" : name == "cyan" ? "#41ecff" :
+                       name == "green" ? "#65fa92" : "#ffda37");
+    QPainterPath path;
+    if (m["type"] == "box") {
+      path.addRect(QRectF(a, b).normalized());
+    } else {
+      const auto length = QLineF(a, b).length();
+      if (length <= 0)
+        continue;
+      const auto head = (b - a) * qMin(0.45, 5 * stroke / length);
+      const QPointF side(-head.y() * 0.55, head.x() * 0.55);
+      path.moveTo(a);
+      path.lineTo(b);
+      path.moveTo(b - head + side);
+      path.lineTo(b);
+      path.lineTo(b - head - side);
+    }
+    p.setPen(QPen(QColor(0, 0, 0, 190), stroke * 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.drawPath(path);
+    p.setPen(QPen(color, stroke, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.drawPath(path);
+  }
+  p.restore();
+}
+
+class FrameMarks : public QQuickPaintedItem {
+  Q_OBJECT
+  Q_PROPERTY(QVariantList marks READ marks WRITE setMarks)
+  QVariantList shapes;
+  QImage still;
+
+public:
+  QVariantList marks() const { return shapes; }
+  void setMarks(const QVariantList &marks) {
+    shapes = marks;
+    update();
+  }
+  Q_INVOKABLE bool freeze(QObject *source) {
+    auto sink = qobject_cast<QVideoSink *>(source);
+    still = sink ? sink->videoFrame().toImage() : QImage();
+    update();
+    return !still.isNull();
+  }
+  void paint(QPainter *p) override {
+    auto rect = boundingRect();
+    if (!still.isNull()) {
+      rect.setSize(QSizeF(still.size()).scaled(rect.size(), Qt::KeepAspectRatio));
+      rect.moveCenter(boundingRect().center());
+      p->setRenderHint(QPainter::SmoothPixmapTransform);
+      p->drawImage(rect, still);
+    }
+    drawMarks(*p, rect, shapes);
   }
 };
 
@@ -349,8 +419,7 @@ public:
   }
   // A sink update can precede rendering. Report the next swap on the GUI
   // thread, including when a paused frame needs a one-off redraw.
-  Q_INVOKABLE void confirmView(quint64 request) {
-    auto window = qobject_cast<QQuickWindow *>(grid.data());
+  Q_INVOKABLE void confirmView(quint64 request, QQuickWindow *window) {
     if (!window)
       return;
     connect(window, &QQuickWindow::frameSwapped, this,
@@ -455,7 +524,7 @@ public:
   }
 
   // Capture before the folder dialog. Never re-read the sink when it closes.
-  Q_INVOKABLE bool capture(int id, int channel) {
+  Q_INVOKABLE bool capture(int id, int channel, const QVariantList &marks) {
     auto sink = sinks.value(id);
     if (!sink)
       return false;
@@ -463,6 +532,13 @@ public:
     snapshot = frame.toImage();
     if (snapshot.isNull())
       return false;
+    if (!marks.isEmpty()) {
+      snapshot = snapshot.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+      if (snapshot.isNull())
+        return false;
+      QPainter painter(&snapshot);
+      drawMarks(painter, snapshot.rect(), marks);
+    }
     const auto stamp = frame.startTime() > 0
                            ? QDateTime::fromMSecsSinceEpoch(frame.startTime() / 1000)
                            : QDateTime::currentDateTime();
@@ -643,6 +719,7 @@ extern "C" int run_ui(const char *qml, const char *windowSettings) {
   app.setDesktopFileName("qvrplay");
   app.setWindowIcon(applicationIcon());
   qmlRegisterType<DesktopPicker>("QvrPlay", 1, 0, "DesktopPicker");
+  qmlRegisterType<FrameMarks>("QvrPlay", 1, 0, "FrameMarks");
   qmlRegisterType<SoftwareVideo>("QvrPlay", 1, 0, "SoftwareVideo");
   Bridge bridge(QString::fromUtf8(windowSettings));
   QQmlApplicationEngine engine;

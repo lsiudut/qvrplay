@@ -10,7 +10,7 @@ import time
 app = "target/debug/qvrplay"
 with tempfile.TemporaryDirectory() as runtime:
     env = dict(os.environ, XDG_RUNTIME_DIR=runtime, QT_QPA_PLATFORM="offscreen",
-               QVRPLAY_SOFTWARE="1", QT_QUICK_BACKEND="software", QVRPLAY_TEST_MCP="1")
+               QVRPLAY_SOFTWARE="1", QT_QUICK_BACKEND="software", QVRPLAY_TEST_MCP=runtime, QT_FORCE_STDERR_LOGGING="1")
     client = subprocess.Popen([app, "--mcp"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     viewer = None
 
@@ -80,13 +80,20 @@ with tempfile.TemporaryDirectory() as runtime:
         interrupted = call("show_camera", camera="demo3", at=at, paused=True, wait_for_frame=True)
         assert interrupted["isError"] and "changed" in interrupted["content"][0]["text"], interrupted
         assert data("show_camera", camera="demo0", at=at-5000)["queued"]
-        held = data("show_camera", camera="demo1", at=at, fullscreen=True, paused=True, wait_for_frame=True, zoom=2)
+        drawings = [dict(type="box", x1=.1, y1=.2, x2=.45, y2=.65),
+                    dict(type="arrow", color="red", x1=.8, y1=.75, x2=.48, y2=.45)]
+        held = data("show_camera", camera="demo1", at=at, fullscreen=True, snapshot_window=True,
+                    annotations=drawings, wait_for_frame=True, zoom=2)
+        assert held["annotation_count"] == 2 and held["snapshot_window"], held
         assert held["displayed"] and held["paused"] and held["fullscreen"] and held["zoom"] == 2, held
         assert held["requested_time"] == at and 0 <= at - held["actual_frame_time"] < 100, held
         time.sleep(.35)
         same = data("show_camera", camera="demo1", keep_time=True, wait_for_frame=True, zoom=3)
         assert same["actual_frame_time"] == held["actual_frame_time"] and same["paused"], same
+        assert same["annotation_count"] == 2 and same["snapshot_window"], same
+        assert list(Path(runtime).glob("QVR-2-*.png")), "Missing annotated snapshot"
         resumed = data("show_camera", camera="demo1", keep_time=True, paused=False, wait_for_frame=True)
+        assert resumed["annotation_count"] == 0 and not resumed["snapshot_window"], resumed
         assert resumed["displayed"] and not resumed["paused"] and resumed["actual_frame_time"] > held["actual_frame_time"], resumed
         assert data("show_camera", camera="demo1", at=at, fullscreen=True, paused=True)["queued"]
         assert data("show_camera", camera="demo1", keep_time=True, zoom=3.5, center_x=0.7, center_y=0.4)["queued"]
