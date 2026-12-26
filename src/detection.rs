@@ -176,17 +176,27 @@ fn runtime(gpu: bool) -> Result<&'static ort::environment::Environment> {
     if let Some(env) = ENV.get() {
         return Ok(env);
     }
-    let env = load_runtime(gpu)?
-        .with_telemetry(false)
-        .build()
-        .map_err(runtime_error)?;
+    let env = create_environment(gpu)?;
     Ok(ENV.get_or_init(|| env))
+}
+
+fn create_environment(gpu: bool) -> Result<ort::environment::Environment> {
+    let builder = load_runtime(gpu)?;
+    trace!("ONNX Runtime creating environment");
+    builder.with_telemetry(false).build().map_err(runtime_error)
 }
 
 #[cfg(windows)]
 pub fn check_runtime() -> Result<()> {
-    Session::builder(runtime(false)?).map_err(runtime_error)?;
+    // This one-shot probe can release ORT before Windows begins DLL teardown.
+    trace!("ONNX Runtime loading DLL");
+    let env = create_environment(false)?;
+    trace!("ONNX Runtime creating session builder");
+    let builder = Session::builder(&env).map_err(runtime_error)?;
     trace!("ONNX Runtime session builder ready");
+    drop(builder);
+    drop(env);
+    trace!("ONNX Runtime check complete");
     Ok(())
 }
 

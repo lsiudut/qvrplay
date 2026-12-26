@@ -58,11 +58,50 @@ jobs:
         env:
           PACKAGE: ${{ needs.windows.outputs.artifact }}
         run: |
+          Write-Host "Extracting $env:PACKAGE.zip"
           Expand-Archive -LiteralPath "$env:PACKAGE.zip" -DestinationPath .
           Set-Location -LiteralPath $env:PACKAGE
           Remove-Item Env:ORT_DYLIB_PATH -ErrorAction SilentlyContinue
-          $process = Start-Process .\qvrplay.exe -ArgumentList '--check-onnx','--debug' -PassThru -Wait
-          Get-Content qvrplay.log
-          if ($process.ExitCode -ne 0 -or !(Select-String -Quiet -Path qvrplay.log -Pattern 'ONNX Runtime session builder ready')) {
-            throw 'The packaged ONNX Runtime could not initialize.'
+          if (Test-Path qvrplay.log) { throw 'Unexpected log in the packaged ZIP.' }
+
+          # Inherit noninteractive loader error handling even for failures before main().
+          if ($IsWindows) {
+            Add-Type -Namespace Qvr -Name ErrorMode -MemberDefinition @'
+              [DllImport("kernel32.dll")] public static extern uint GetErrorMode();
+              [DllImport("kernel32.dll")] public static extern uint SetErrorMode(uint mode);
+          '@
+            # SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX
+            [void][Qvr.ErrorMode]::SetErrorMode([Qvr.ErrorMode]::GetErrorMode() -bor 3)
+          }
+
+          $start = [Diagnostics.ProcessStartInfo]::new((Resolve-Path qvrplay.exe).Path)
+          $start.WorkingDirectory = $PWD.Path
+          $start.UseShellExecute = $false
+          $start.ArgumentList.Add('--check-onnx')
+          $start.ArgumentList.Add('--debug')
+          Write-Host "Starting packaged ONNX Runtime check"
+          $process = [Diagnostics.Process]::Start($start)
+          try {
+            Write-Host "Started qvrplay PID $($process.Id)"
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            $lines = 0
+            do {
+              $done = $process.WaitForExit(1000)
+              $log = @(Get-Content -LiteralPath qvrplay.log -ErrorAction SilentlyContinue)
+              $log | Select-Object -Skip $lines | Write-Host
+              $lines = $log.Count
+              if (!$done -and $timer.Elapsed.TotalSeconds -ge 60) {
+                $process.Refresh()
+                Write-Host "Window: '$($process.MainWindowTitle)' Threads: $($process.Threads.Count) CPU: $($process.CPU)"
+                if (!$lines) { Write-Host 'No startup log. Check executable loading and DLL dependencies.' }
+                throw 'Packaged ONNX Runtime check timed out after 60 seconds.'
+              }
+            } until ($done)
+            Write-Host ('qvrplay exited with 0x{0:X8}' -f $process.ExitCode)
+            if ($process.ExitCode -ne 0 -or !($log -match 'ONNX Runtime session builder ready')) {
+              throw 'The packaged ONNX Runtime could not initialize.'
+            }
+          } finally {
+            if (!$process.HasExited) { $process.Kill($true) }
+            $process.Dispose()
           }
