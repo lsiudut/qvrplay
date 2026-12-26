@@ -114,9 +114,15 @@ extern "C" fn request(s: *const c_char) {
             drop(state);
             let mut failed = general.save().is_err();
             if let (Some(dir), Some(host)) = (recent::directory(), m["host"].as_str()) {
-                match recent::set_limit(&dir, host, general.parallel) {
-                    Ok(Some(rows)) => emit(json!({"type":"recent", "rows":rows})),
-                    Ok(None) => (),
+                let user = m["user"].as_str().unwrap_or_default();
+                match recent::configure(
+                    &dir,
+                    host,
+                    user,
+                    general.parallel,
+                    m["sessionName"].as_str(),
+                ) {
+                    Ok(rows) => emit(json!({"type":"recent", "rows":rows})),
                     Err(_) => failed = true,
                 }
             }
@@ -140,16 +146,41 @@ extern "C" fn request(s: *const c_char) {
                 trace!("login verify_certificate={}", m["allow"] != true);
                 let limit = m["parallel"].as_u64().unwrap_or(4).clamp(1, 16) as usize;
                 trace!("HTTP pool limit={limit}");
-                let result = Qvr::login_with_cancel(
-                    field("host"),
-                    field("user"),
-                    field("password"),
-                    m["allow"] == true,
-                    limit,
-                    &cancel,
-                );
                 let host = field("host").to_owned();
                 let user = field("user").to_owned();
+                let result = (|| -> anyhow::Result<_> {
+                    let mut row = recent::Recorder::new(&host, &user)?;
+                    row.name = field("sessionName").trim().to_owned();
+                    row.allow = m["allow"] == true;
+                    row.parallel = limit;
+                    let dir = recent::directory();
+                    let password = if !field("password").is_empty() {
+                        zeroize::Zeroizing::new(field("password").to_owned())
+                    } else {
+                        let saved =
+                            dir.as_deref()
+                                .and_then(|d| recent::load(d).ok())
+                                .and_then(|rows| {
+                                    rows.into_iter()
+                                        .find(|r| r.matches(&host, &user) && r.allow == row.allow)
+                                });
+                        saved.and_then(|r| r.password().ok()).ok_or_else(|| {
+                            anyhow::anyhow!("Saved password unavailable. Enter it again.")
+                        })?
+                    };
+                    let login =
+                        Qvr::login_with_cancel(&host, &user, &password, row.allow, limit, &cancel)?;
+                    if let Some(dir) = dir
+                        && !cancel.load(Ordering::Relaxed)
+                    {
+                        let remember = m["remember"] == true;
+                        match recent::save(&dir, row, remember.then_some(password.as_str())) {
+                            Ok(rows) => emit(json!({"type":"recent","rows":rows})),
+                            Err(_) => emit(json!({"type":"sessionSaveError"})),
+                        }
+                    }
+                    Ok(login)
+                })();
                 drop(m);
                 let mut state = STATE.lock().unwrap();
                 if cancel.load(Ordering::Relaxed) {
@@ -162,15 +193,6 @@ extern "C" fn request(s: *const c_char) {
                         let empty_local = q.empty_local_list();
                         let q = Arc::new(q);
                         let bookmarks = bookmarks::Store::open(&host, &user, &cams).ok();
-                        if let Some(dir) = recent::directory() {
-                            match recent::update(&dir, &host, Some((&user, limit))) {
-                                Ok(rows) => emit(json!({"type":"recent","rows":rows})),
-                                Err(_) => {
-                                    trace!("Could not save recent recorders");
-                                    emit(json!({"type":"recentError"}));
-                                }
-                            }
-                        }
                         state.q = Some(q.clone());
                         state.mcp.cameras = cams.clone();
                         let (enabled, control) = (state.mcp_enabled, state.mcp_control);
@@ -192,14 +214,20 @@ extern "C" fn request(s: *const c_char) {
             });
         }
         "forget" => {
-            if let (Some(dir), Some(host)) = (recent::directory(), m["host"].as_str()) {
-                match recent::update(&dir, host, None) {
-                    Ok(rows) => emit(json!({"type":"recent","rows":rows,"forgot":host})),
-                    Err(_) => {
-                        emit(json!({"type":"failed","error":"Could not update recent recorders."}))
+            thread::spawn(move || {
+                if let (Some(dir), Some(host), Some(user)) =
+                    (recent::directory(), m["host"].as_str(), m["user"].as_str())
+                {
+                    match recent::forget(&dir, host, user) {
+                        Ok(rows) => emit(
+                            json!({"type":"recent","rows":rows,"forgot":host,"forgotUser":user}),
+                        ),
+                        Err(_) => emit(
+                            json!({"type":"failed","error":"Could not update recent recorders."}),
+                        ),
                     }
                 }
-            }
+            });
         }
         "stop" | "freeze" => {
             if m["op"] == "stop" {

@@ -1,6 +1,6 @@
 [workspace]
-members = ["src/qvr"]
-default-members = [".", "src/qvr"]
+members = ["src/qvr", "src/client", "src/headless"]
+default-members = [".", "src/qvr", "src/client"]
 resolver = "3"
 
 [package]
@@ -10,6 +10,8 @@ edition = "2024"
 license = "MIT"
 
 [dependencies]
+qvrplay-client = { path = "src/client" }
+zeroize = "1"
 qvrplay-core = { path = "src/qvr" }
 anyhow = "1"
 command-group = "5"

@@ -127,7 +127,16 @@ impl<'a> Requests<'a> {
         let (res, permit) = loop {
             let permit = self.acquire()?;
             let retry = (retries > 0).then(|| request.try_clone()).flatten();
-            let res = perform(op, request)?;
+            let res = perform(op, request).inspect_err(|_| {
+                self.pool
+                    .disconnected
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            })?;
+            if res.status().as_u16() == 401 {
+                self.pool
+                    .disconnected
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             if matches!(res.status().as_u16(), 429 | 503) {
                 let after = res
                     .headers()
@@ -238,6 +247,23 @@ fn camera_rows(rows: &Value) -> Vec<Value> {
 }
 
 impl Qvr {
+    /// Consumed by long-lived clients that can renew their own credentials.
+    pub fn take_disconnect(&self) -> bool {
+        self.pool
+            .disconnected
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn session_status(&self, result: Result<()>) -> Result<()> {
+        result.inspect_err(|error| {
+            if matches!(error.downcast_ref::<u32>(), Some(0x93010006 | 0x93000005)) {
+                self.pool
+                    .disconnected
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        })
+    }
+
     pub fn set_request_limit(&self, limit: usize) {
         self.pool.set_limit(limit);
     }
@@ -387,7 +413,7 @@ impl Qvr {
             .requests(Priority::Playback, Some(cancel))
             .response("Direct stream", r)?;
         let mut reader = BufReader::new(res);
-        stream_status("Direct stream", &mut reader)?;
+        self.session_status(stream_status("Direct stream", &mut reader))?;
         Ok(reader)
     }
     pub fn live(&self, id: &str, stream: u8, cancel: &AtomicBool) -> Result<Url> {
@@ -519,7 +545,7 @@ impl Qvr {
         if code.parse::<i64>().ok().map(|n| n as u32) == Some(0x93010007) {
             self.pool.busy(None);
         }
-        check_status("Replay open", code)?;
+        self.session_status(check_status("Replay open", code))?;
         let token = lines.next().context("Missing playback session")?.to_owned();
         let session = PlaybackSession { q: self, token };
         let token = &session.token;
@@ -536,7 +562,7 @@ impl Qvr {
                 ]),
                 1024,
             )?;
-            check_status(cmd, &String::from_utf8_lossy(&reply))?;
+            self.session_status(check_status(cmd, &String::from_utf8_lossy(&reply)))?;
         }
         let (data, _permit) = requests.response(
             "Replay get",
@@ -549,7 +575,7 @@ impl Qvr {
         let mut data = BufReader::new(data);
         let status = stream_status("Replay get", &mut data);
         drop(_permit);
-        status?;
+        self.session_status(status)?;
         Ok(Archive {
             packets: PacketReader::new("Replay"),
             data,

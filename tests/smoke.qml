@@ -286,7 +286,7 @@
             }
             if (stage === -2) {
                 check(!app.visible && loginWindow.visibility === Window.Windowed &&
-                      loginWindow.width === 414 && loginWindow.height === 496 &&
+                      loginWindow.width === 414 && loginWindow.height === 576 &&
                       loginWindow.minimumWidth === loginWindow.maximumWidth &&
                       loginWindow.minimumHeight === loginWindow.maximumHeight &&
                       !(loginWindow.flags & Qt.WindowMaximizeButtonHint), "Fixed login window");
@@ -343,7 +343,7 @@
             }
             if (stage === 12) {
                 check(!connected && !app.visible && loginWindow.visibility === Window.Windowed &&
-                      loginWindow.width === 414 && loginWindow.height === 496, "Disconnect to fixed login");
+                      loginWindow.width === 414 && loginWindow.height === 576, "Disconnect to fixed login");
                 password.text = "demo";
                 login();
                 stage++;

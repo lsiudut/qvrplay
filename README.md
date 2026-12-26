@@ -58,7 +58,7 @@ chmod +x QVRPlay-*-x86_64.AppImage
 ./QVRPlay-*-x86_64.AppImage --demo
 ```
 
-Omit `--demo` to connect over HTTPS. The desktop app remembers the recorder and username but never saves passwords. Clear **Allow untrusted certificates** to verify the recorder’s identity. Only allow untrusted certificates on a trusted network.
+Omit `--demo` to connect over HTTPS. Name a session and optionally enable **Remember password** to reuse it in the viewer or the [standalone MCP server](docs/headless.md). Clear **Allow untrusted certificates** to verify the recorder’s identity. Only allow untrusted certificates on a trusted network.
 
 Linux automatically selects [VA-API or VDPAU](docs/guide.md#video-performance) when available. Compatible VA-API systems support zero-copy display via DMA-BUF. The AppImage includes ONNX Runtime for CPU detection.
 

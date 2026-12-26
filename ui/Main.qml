@@ -60,6 +60,13 @@ ApplicationWindow {
     property var cameras: []
     property bool emptyLocal: false
     property var recentRecorders: []
+    readonly property bool savedPassword: recentRecorders.some(r => r.host === host.text.trim() &&
+        r.user === user.text && !!r.remembered && r.allow === allow.checked)
+    function resetLoginOptions() {
+        password.clear();
+        sessionName.clear();
+        savePassword.checked = false;
+    }
     property int parallelRequests: 4
     property bool hardwareAcceleration: true
     property bool softwareOnly: false
@@ -72,7 +79,7 @@ ApplicationWindow {
     property var snapshotTarget: null
 
     function saveSettings() {
-        send({op: "settings", mcp: mcpEnabled, mcp_control: mcpControl, host: host.text.trim(), hardware: hardwareAcceleration,
+        send({op: "settings", user: user.text, sessionName: connected ? sessionName.text.trim() : undefined, mcp: mcpEnabled, mcp_control: mcpControl, host: host.text.trim(), hardware: hardwareAcceleration,
               parallel: parallelRequests, language: language, snapshot_dir: snapshotDir,
               yolo_model: yoloModel, yolo_hardware: yoloHardware, yolo_confidence: yoloConfidence, yolo_classes: yoloClasses,
               theme: themeName, accent: accentName, keep_streams: keepStreams,
@@ -914,13 +921,17 @@ ApplicationWindow {
         password.clear();
         host.text = row.host;
         user.text = row.user;
+        sessionName.text = row.name || "";
+        allow.checked = row.allow ?? true;
+        savePassword.checked = !!row.remembered;
         parallelRequests = Math.max(1, Math.min(16, row.parallel || 4));
         password.forceActiveFocus();
     }
 
-    function setRecents(rows, forgot) {
+    function setRecents(rows, forgot, forgotUser) {
         recentRecorders = rows;
-        if (forgot && host.text === forgot) {
+        if (forgot && host.text === forgot && (!forgotUser || user.text === forgotUser)) {
+            resetLoginOptions();
             host.clear();
             parallelRequests = 4;
             user.clear();
@@ -932,7 +943,7 @@ ApplicationWindow {
     }
 
     function login() {
-        if (busy || !host.text.trim() || !user.text || !password.text)
+        if (busy || !host.text.trim() || !user.text || (!password.text && !savedPassword))
             return ;
 
         loginSeconds = 0;
@@ -943,6 +954,8 @@ ApplicationWindow {
             "host": host.text.trim(),
             "user": user.text,
             "password": password.text,
+            "remember": savePassword.checked,
+            "sessionName": sessionName.text.trim(),
             "parallel": parallelRequests,
             "allow": allow.checked
         });
@@ -1402,6 +1415,9 @@ ApplicationWindow {
                 for (const row of e.rows)
                     remember(row);
                 break;
+            case "sessionSaveError":
+                notify("Could not save session. Check the name and password store.", true, "Login");
+                break;
             case "recentError":
                 notify("Could not update recent recorders.", true, "Login");
                 break;
@@ -1434,7 +1450,7 @@ ApplicationWindow {
                 }
                 break;
             case "recent":
-                setRecents(e.rows, e.forgot);
+                setRecents(e.rows, e.forgot, e.forgotUser);
                 break;
             case "demo":
                 host.text = "demo.invalid";
@@ -1669,11 +1685,11 @@ ApplicationWindow {
         flags: Qt.Window | Qt.CustomizeWindowHint | Qt.WindowTitleHint | Qt.WindowSystemMenuHint
                | Qt.WindowMinimizeButtonHint | Qt.WindowCloseButtonHint
         width: 414
-        height: 496
+        height: 576
         minimumWidth: 414
         maximumWidth: 414
-        minimumHeight: 496
-        maximumHeight: 496
+        minimumHeight: 576
+        maximumHeight: 576
         onVisibilityChanged: (state) => {
             if (state === Window.Maximized || state === Window.FullScreen)
                 showNormal();
@@ -1732,7 +1748,7 @@ ApplicationWindow {
                     placeholderText: app.t("IP or hostname[:port]")
                     focus: true
                     rightPadding: recentButton.visible ? recentButton.width + 10 : 11
-                    onTextEdited: password.clear()
+                    onTextEdited: resetLoginOptions()
                     Keys.onDownPressed: if (recentRecorders.length) recentMenu.open()
 
                     Action {
@@ -1757,7 +1773,7 @@ ApplicationWindow {
                         padding: 6
                         focus: true
                         onOpened: {
-                            recentList.currentIndex = Math.max(0, recentRecorders.findIndex(r => r.host === host.text));
+                            recentList.currentIndex = Math.max(0, recentRecorders.findIndex(r => r.host === host.text && r.user === user.text));
                             recentList.forceActiveFocus();
                         }
 
@@ -1792,7 +1808,7 @@ ApplicationWindow {
                                     y: 7
                                     width: parent.width - 58
                                     elide: Text.ElideRight
-                                    text: recentRow.modelData.host
+                                    text: recentRow.modelData.name || recentRow.modelData.host
                                     font.weight: Font.DemiBold
                                 }
 
@@ -1801,7 +1817,7 @@ ApplicationWindow {
                                     y: 28
                                     width: parent.width - 58
                                     elide: Text.ElideRight
-                                    text: recentRow.modelData.user
+                                    text: recentRow.modelData.user + (recentRow.modelData.name ? "  ·  " + recentRow.modelData.host : "")
                                 }
 
                                 MouseArea {
@@ -1824,7 +1840,7 @@ ApplicationWindow {
                                     ToolTip.text: app.t("Forget this recorder")
                                     onClicked: {
                                         recentMenu.close();
-                                        send({op: "forget", host: recentRow.modelData.host});
+                                        send({op: "forget", host: recentRow.modelData.host, user: recentRow.modelData.user});
                                     }
                                 }
                             }
@@ -1836,6 +1852,7 @@ ApplicationWindow {
                     id: user
 
                     enabled: !busy
+                    onTextEdited: resetLoginOptions()
                     placeholderText: app.t("Username")
                 }
 
@@ -1843,8 +1860,25 @@ ApplicationWindow {
                     id: password
 
                     enabled: !busy
-                    placeholderText: app.t("Password")
+                    placeholderText: savedPassword ? app.t("Saved password · type to replace") : app.t("Password")
                     echoMode: TextInput.Password
+                }
+
+                Field {
+                    id: sessionName
+                    enabled: !busy
+                    maximumLength: 128
+                    placeholderText: app.t("Session name (optional)")
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    enabled: !busy
+                    Txt { text: app.t("Remember password"); font.pixelSize: 13; Layout.fillWidth: true }
+                    SettingSwitch {
+                        id: savePassword
+                        Accessible.name: app.t("Remember password")
+                    }
                 }
 
                 CheckBox {
@@ -1891,7 +1925,7 @@ ApplicationWindow {
                     id: connectAction
                     text: busy ? app.t("Cancel") : app.t("Connect")
                     primary: !busy
-                    enabled: busy ? loginSeconds >= 3 : host.text.trim() !== "" && user.text !== "" && password.text !== ""
+                    enabled: busy ? loginSeconds >= 3 : host.text.trim() !== "" && user.text !== "" && (password.text !== "" || savedPassword)
                     Layout.fillWidth: true
                     implicitHeight: 42
                     onClicked: busy ? send({op: "cancelLogin"}) : login()
@@ -4884,7 +4918,7 @@ ApplicationWindow {
         property bool gpu: false
         property bool libraryOpen: false
         onLibraryOpenChanged: if (libraryOpen) app.send({op: "modelList"})
-        readonly property bool dirty: share !== app.mcpEnabled || control !== app.mcpControl ||
+        readonly property bool dirty: (app.connected && aliasField.text !== sessionName.text) || share !== app.mcpEnabled || control !== app.mcpControl ||
             folder !== app.snapshotDir || selectedLanguage !== app.language ||
             gpu !== app.yoloHardware || modelFile !== app.yoloModel || confidence !== app.yoloConfidence || classes.text.trim() !== app.yoloClasses ||
             limit !== app.parallelRequests || hardware !== app.hardwareAcceleration ||
@@ -4928,6 +4962,7 @@ ApplicationWindow {
                 app.yoloClasses = classes.text.trim();
                 app.yoloConfidence = confidence;
             }
+            if (app.connected) sessionName.text = aliasField.text.trim();
             app.saveSettings();
             if (restart && app.connected && !app.pausedAt)
                 app.revision++;
@@ -4955,6 +4990,7 @@ ApplicationWindow {
             animate = app.animations;
             timestamp = app.showTimestamp;
             bitrate = app.showBitrate;
+            aliasField.text = sessionName.text;
             share = app.mcpEnabled;
             control = app.mcpControl;
             audio = app.cameraAudio;
@@ -5458,7 +5494,14 @@ ApplicationWindow {
                 visible: settingsTabs.currentIndex === 3
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                spacing: 9
+                spacing: 6
+                Field {
+                    id: aliasField
+                    visible: app.connected
+                    maximumLength: 128
+                    placeholderText: app.t("Session name (optional)")
+                    onAccepted: if (settingsPopup.dirty) settingsPopup.apply()
+                }
                 RowLayout {
                     Layout.fillWidth: true
                     Txt {

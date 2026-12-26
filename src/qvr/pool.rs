@@ -24,6 +24,7 @@ struct State {
 }
 
 pub(super) struct Pool {
+    pub(super) disconnected: AtomicBool,
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -46,6 +47,7 @@ impl Drop for Permit<'_> {
 impl Pool {
     pub fn new(limit: usize) -> Self {
         Self {
+            disconnected: AtomicBool::new(false),
             state: Mutex::new(State {
                 limit: limit.clamp(1, 16),
                 ..State::default()

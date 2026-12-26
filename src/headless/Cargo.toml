@@ -1,0 +1,21 @@
+[package]
+name = "qvrplay-mcp"
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+[[bin]]
+name = "qvrplay-mcp"
+path = "main.rs"
+
+[dependencies]
+qvrplay-client = {path="../client"}
+qvrplay-core = {path="../qvr"}
+anyhow = "1"
+serde_json = "1"
+libc = "0.2"
+zeroize = "1"
+base64 = "0.22"
+
+[build-dependencies]
+cc = "1"
+pkg-config = "0.3"

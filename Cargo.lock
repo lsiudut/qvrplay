@@ -808,6 +808,7 @@ dependencies = [
  "libloading",
  "ort",
  "pkg-config",
+ "qvrplay-client",
  "qvrplay-core",
  "reqwest",
  "ring",
@@ -817,6 +818,21 @@ dependencies = [
  "tempfile",
  "tokio",
  "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "qvrplay-client"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "qvrplay-core",
+ "ring",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -833,6 +849,21 @@ dependencies = [
  "symphonia-core",
  "tokio",
  "tokio-tungstenite",
+]
+
+[[package]]
+name = "qvrplay-mcp"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "cc",
+ "libc",
+ "pkg-config",
+ "qvrplay-client",
+ "qvrplay-core",
+ "serde_json",
+ "zeroize",
 ]
 
 [[package]]

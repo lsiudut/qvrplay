@@ -142,46 +142,7 @@ fn config_dir() -> Option<PathBuf> {
     directory("XDG_CONFIG_HOME", ".config")
 }
 
-#[cfg(windows)]
-pub fn directory(_variable: &str, _fallback: &str) -> Option<PathBuf> {
-    env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .map(|p| p.join("qvrplay"))
-}
-
-#[cfg(not(windows))]
-pub fn directory(variable: &str, fallback: &str) -> Option<PathBuf> {
-    let base = env::var_os(variable)
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| {
-            env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
-                .map(|p| p.join(fallback))
-        })?;
-    Some(base.join("qvrplay"))
-}
-
-pub fn create_private_directory(dir: &Path) -> Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.recursive(true).create(dir)?;
-    Ok(())
-}
-
-pub fn write_json(dir: &Path, file: &str, value: &impl Serialize) -> Result<()> {
-    create_private_directory(dir)?;
-    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-    serde_json::to_writer_pretty(&mut temp, value)?;
-    temp.persist(dir.join(file))?;
-    Ok(())
-}
+pub use qvrplay_client::{create_private_directory, directory, write_json};
 
 #[cfg(test)]
 mod tests {
