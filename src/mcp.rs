@@ -7,7 +7,11 @@ use qvrplay_client::protocol::{self, now, text};
 use serde_json::{Value, json};
 use std::{
     ffi::{CStr, CString, c_char},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
+    time::Duration,
 };
 
 unsafe extern "C" {
@@ -33,10 +37,28 @@ pub struct Access {
     pub cameras: Vec<Value>,
     control: bool,
     cancel: media::Cancel,
+    waiting: Option<(u64, mpsc::Sender<Value>)>,
 }
 
 impl Access {
+    // The local server accepts one tool call at a time. A late reply after a
+    // timeout or a session change must never complete a later request.
+    fn take_waiter(&mut self, request: u64) -> Option<mpsc::Sender<Value>> {
+        self.waiting
+            .take_if(|(id, _)| *id == request)
+            .map(|(_, sender)| sender)
+    }
+
+    pub fn frame(&mut self, message: &Value) {
+        if let Some(request) = message["request"].as_u64()
+            && let Some(sender) = self.take_waiter(request)
+        {
+            let _ = sender.send(message["result"].clone());
+        }
+    }
+
     pub fn configure(&mut self, enabled: bool, control: bool) {
+        self.waiting = None;
         self.cancel.store(true, Ordering::Release);
         self.cancel = Default::default();
         self.control = enabled && control;
@@ -47,6 +69,20 @@ impl Access {
         };
         GENERATION.store(epoch, Ordering::Release);
     }
+}
+
+fn wait_for_frame(epoch: u64, request: u64, rx: mpsc::Receiver<Value>) -> Result<Value> {
+    let response = rx.recv_timeout(Duration::from_secs(15));
+    if response.is_err() {
+        STATE.lock().unwrap().mcp.take_waiter(request);
+    }
+    ensure!(epoch == mcp_generation(), "Access expired");
+    let result = response.context("Timed out waiting for the viewer to display a frame")?;
+    if let Some(error) = result["error"].as_str() {
+        anyhow::bail!("{error}");
+    }
+    ensure!(result["displayed"] == true, "No displayed frame");
+    Ok(result)
 }
 
 fn execute(epoch: u64, params: &Value) -> Result<Value> {
@@ -82,11 +118,25 @@ fn execute(epoch: u64, params: &Value) -> Result<Value> {
                     "Enable viewer control in Settings → MCP first"
                 );
                 if name == "show_camera" {
-                    emit(
-                        json!({"type":"mcpShow","epoch":epoch,"id":id,"stamp":at.unwrap_or(0),"fullscreen":args["fullscreen"],
-                            "keep":args["keep_time"]==true,"zoom":args["zoom"],"x":args["center_x"],"y":args["center_y"]}),
-                    );
-                    Some(json!({"queued":true}))
+                    let request = NEXT.fetch_add(1, Ordering::Relaxed);
+                    let receiver = (args["wait_for_frame"] == true).then(|| {
+                        let (tx, rx) = mpsc::channel();
+                        state.mcp.waiting = Some((request, tx));
+                        rx
+                    });
+                    emit(json!({
+                        "type":"mcpShow","epoch":epoch,"request":request,"wait":receiver.is_some(),
+                        "id":id,"stamp":at.unwrap_or(0),"fullscreen":args["fullscreen"],
+                        "paused":args["paused"],"keep":args["keep_time"]==true,
+                        "zoom":args["zoom"],"x":args["center_x"],"y":args["center_y"]
+                    }));
+                    // The UI needs STATE to open streams and deliver the acknowledgement.
+                    drop(state);
+                    let reply = match receiver {
+                        Some(rx) => wait_for_frame(epoch, request, rx)?,
+                        None => json!({"queued":true}),
+                    };
+                    return Ok(json!({"content":[text(reply)]}));
                 } else {
                     state
                         .bookmarks
@@ -146,4 +196,18 @@ extern "C" fn mcp_stdio() {
 #[test]
 fn disabled_viewer_denies_access() {
     assert!(execute(0, &json!({"name":"list_cameras"})).is_err());
+}
+
+#[test]
+fn frame_reply_only_completes_the_matching_request() {
+    let (tx, rx) = mpsc::channel();
+    let mut access = Access {
+        waiting: Some((12, tx)),
+        ..Access::default()
+    };
+    access.frame(&json!({"request":11,"result":{"error":"late"}}));
+    assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    access.frame(&json!({"request":12,"result":{"actual_frame_time":1234}}));
+    assert_eq!(rx.try_recv().unwrap()["actual_frame_time"], 1234);
+    assert!(access.waiting.is_none());
 }

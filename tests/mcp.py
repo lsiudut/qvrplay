@@ -72,9 +72,23 @@ with tempfile.TemporaryDirectory() as runtime:
             assert all(img.startswith(b"\xff\xd8") and img.endswith(b"\xff\xd9") for img in images)
         assert data("add_bookmark", camera="demo1", at=at)["saved"]
         assert data("list_bookmarks") == [dict(id="demo1", stamp=at)]
-        for invalid in [dict(zoom=9), dict(center_x=-0.1), dict(center_y="0"), dict(at=at, keep_time=True)]:
+        for invalid in [dict(paused=1), dict(wait_for_frame="yes"), dict(zoom=9), dict(center_x=-0.1), dict(center_y="0"), dict(at=at, keep_time=True)]:
             assert rpc("tools/call", dict(name="show_camera", arguments=dict(camera="demo1", **invalid)))["error"]["code"] == -32602
-        assert data("show_camera", camera="demo1", at=at, fullscreen=True)["queued"]
+        live = data("show_camera", camera="demo2", paused=True, wait_for_frame=True)
+        assert live["paused"] and live["requested_time"] is None and live["actual_frame_time"] > at, live
+        # The demo viewer simulates a user taking over before the new decoder opens.
+        interrupted = call("show_camera", camera="demo3", at=at, paused=True, wait_for_frame=True)
+        assert interrupted["isError"] and "changed" in interrupted["content"][0]["text"], interrupted
+        assert data("show_camera", camera="demo0", at=at-5000)["queued"]
+        held = data("show_camera", camera="demo1", at=at, fullscreen=True, paused=True, wait_for_frame=True, zoom=2)
+        assert held["displayed"] and held["paused"] and held["fullscreen"] and held["zoom"] == 2, held
+        assert held["requested_time"] == at and 0 <= at - held["actual_frame_time"] < 100, held
+        time.sleep(.35)
+        same = data("show_camera", camera="demo1", keep_time=True, wait_for_frame=True, zoom=3)
+        assert same["actual_frame_time"] == held["actual_frame_time"] and same["paused"], same
+        resumed = data("show_camera", camera="demo1", keep_time=True, paused=False, wait_for_frame=True)
+        assert resumed["displayed"] and not resumed["paused"] and resumed["actual_frame_time"] > held["actual_frame_time"], resumed
+        assert data("show_camera", camera="demo1", at=at, fullscreen=True, paused=True)["queued"]
         assert data("show_camera", camera="demo1", keep_time=True, zoom=3.5, center_x=0.7, center_y=0.4)["queued"]
         assert viewer.wait(timeout=10) == 0
         assert call("list_cameras")["isError"]

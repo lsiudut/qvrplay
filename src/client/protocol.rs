@@ -95,6 +95,8 @@ pub fn tools() -> Value {
             json!({"camera":camera,"at":stamp,
                 "keep_time":{"type":"boolean","description":"Keep current playback and fullscreen state unless overridden. Cannot combine with at."},
                 "fullscreen":{"type":"boolean"},
+                "paused":{"type":"boolean","description":"Pause the grid on the frame at or before at, or freeze the displayed frame for live or keep_time. False resumes playback."},
+                "wait_for_frame":{"type":"boolean","description":"Wait up to 15 seconds for the viewer to present a frame and report actual_frame_time in Unix ms. Otherwise return queued immediately."},
                 "zoom":{"type":"number","minimum":1,"maximum":8,"description":"Absolute magnification. Use 1 to fit."},
                 "center_x":{"type":"number","minimum":0,"maximum":1,"description":"Horizontal focus in the original image, left to right."},
                 "center_y":{"type":"number","minimum":0,"maximum":1,"description":"Vertical focus in the original image, top to bottom."}

@@ -138,6 +138,27 @@ Signing out or disabling MCP stops access. The switches persist across logins, s
 
 Use camera IDs from `list_cameras` and Unix milliseconds for times. Events and recording searches cover up to 25 hours per call. Live sampling accepts intervals of 1–5 seconds, recorded sampling 1 second to 1 hour. A frame's label gives the requested time. Recorder buffering and keyframes can affect which frame arrives. Images are JPEGs up to 1280 pixels on the longest side. Sampling runs separately from playback, one tool request at a time. It can stop early if the recorder is busy. The tools do not expose credentials, filesystem paths, clip export, settings changes or recorder administration.
 
+### Show a paused frame
+
+For an investigation, call `show_camera` with the camera ID and time of interest. For example, these arguments expand the camera, zoom in and pause the grid.
+
+```json
+{
+  "camera": "demo1",
+  "at": 1798293600000,
+  "paused": true,
+  "fullscreen": true,
+  "zoom": 3.5,
+  "center_x": 0.72,
+  "center_y": 0.38,
+  "wait_for_frame": true
+}
+```
+
+With `paused: true`, the viewer looks for the last frame at or before `at` in the available recording near that time. In live view it freezes the first available frame. To pan or zoom without moving the playhead, omit `at` and set `keep_time: true`. Add `paused: false` to resume.
+
+By default the tool returns `{"queued":true}` immediately. With `wait_for_frame: true`, it waits up to 15 seconds for the selected camera and a window frame swap. A successful response includes `displayed`, `requested_time` (null if omitted), `actual_frame_time` in Unix milliseconds, `paused`, `fullscreen`, `zoom` and the effective image center. The other cameras may still be loading. Missing video, an interrupted selection or a timeout can produce a tool error. A minimized window may need to be restored to present a frame.
+
 ## Camera health
 
 The camera list shows connection status independently of recording and playback. Hover over a camera for its status and reconnect count. QVR Play checks the recorder every 15 seconds. A camera that stays in the connecting state for 30 seconds is marked **Inactive**. A failed check gives an unknown status. Past recordings remain accessible.

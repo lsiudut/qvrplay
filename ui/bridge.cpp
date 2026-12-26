@@ -347,6 +347,17 @@ public:
   Q_INVOKABLE QString executable() const {
     return qEnvironmentVariable("APPIMAGE", QCoreApplication::applicationFilePath());
   }
+  // A sink update can precede rendering. Report the next swap on the GUI
+  // thread, including when a paused frame needs a one-off redraw.
+  Q_INVOKABLE void confirmView(quint64 request) {
+    auto window = qobject_cast<QQuickWindow *>(grid.data());
+    if (!window)
+      return;
+    connect(window, &QQuickWindow::frameSwapped, this,
+            [this, request] { emit viewPresented(request); },
+            Qt::ConnectionType(Qt::QueuedConnection | Qt::SingleShotConnection));
+    window->update();
+  }
   Q_INVOKABLE bool mcpCurrent(quint64 epoch) const {
     return epoch && epoch == mcp_generation();
   }
@@ -592,6 +603,7 @@ public:
     }
   }
 signals:
+  void viewPresented(quint64 request);
   void snapshotSaved(bool saved);
   void eventReady(QString data);
 };

@@ -238,6 +238,7 @@ extern "C" fn request(s: *const c_char) {
                 c.store(true, Ordering::Relaxed)
             }
         }
+        "mcpFrame" => state.mcp.frame(&m),
         "bookmark" => {
             if let Some(store) = &mut state.bookmarks
                 && store.edit(&m).is_err()

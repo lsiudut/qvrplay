@@ -1092,6 +1092,105 @@ ApplicationWindow {
         }
     }
 
+    property var agentView: null
+
+    function showForAgent(e) {
+        agentView = null;
+        const camera = cameras.findIndex(c => c.id === e.id);
+        const tile = tiles.itemAt(camera);
+        if (!tile) {
+            if (e.wait)
+                send({op: "mcpFrame", request: e.request, result: {error: "Camera unavailable"}});
+            return;
+        }
+        const expand = e.fullscreen ?? (e.keep && solo >= 0);
+        if (solo >= 0 && !expand)
+            fullscreen(solo);
+        select(camera);
+        if (expand && solo < 0)
+            fullscreen(camera);
+        else if (expand && solo !== camera) {
+            wall.expandingIndex = camera;
+            solo = camera;
+        }
+        const resumeStamp = e.keep && e.paused === false && pausedAt ? backend.frameTime(tile.token) : 0;
+        if (!e.keep) {
+            day = midnight(e.stamp || Date.now(), 0);
+            seek(e.stamp);
+            if (e.paused && e.stamp)
+                holdSeek(e.stamp);
+            bar.resetView();
+        } else if (e.paused === false && pausedAt) {
+            pause(); // Resume from the held frame.
+        }
+        tile.zoom = e.zoom ?? tile.zoom;
+        // The tile clamps the crop once its first frame and layout are ready.
+        tile.focusPoint = Qt.point(e.x ?? tile.focusPoint.x, e.y ?? tile.focusPoint.y);
+        if (e.wait || (e.paused && !pausedAt)) {
+            agentView = {request: e.request, epoch: e.epoch, wait: e.wait, requested: e.stamp || null,
+                         camera: camera, solo: solo, revision: revision, pause: e.paused ?? !!pausedAt,
+                         resumeStamp: resumeStamp, held: pausedAt, until: backend.elapsed() + 14500};
+            checkAgentView(false);
+        }
+    }
+
+    function finishAgentView(result) {
+        if (agentView.wait)
+            send({op: "mcpFrame", request: agentView.request, result: result});
+        agentView = null;
+    }
+
+    function checkAgentView(presented) {
+        const view = agentView;
+        if (!view)
+            return;
+        if (!connected || !mcpEnabled || !mcpControl || !backend.mcpCurrent(view.epoch)) {
+            agentView = null;
+            return;
+        }
+        const tile = tiles.itemAt(view.camera);
+        if (!tile?.watching || active !== view.camera || solo !== view.solo ||
+                revision !== view.revision || pausedAt !== view.held)
+            return finishAgentView({error: "Viewer selection or playback changed"});
+        if (backend.elapsed() >= view.until)
+            return finishAgentView({error: "Timed out waiting for a displayed frame"});
+        // An earlier stream may still occupy the sink during the restart debounce.
+        if (tile.loadingView)
+            return;
+        if (tile.replayBlank || tile.status)
+            return finishAgentView({error: "No frame available for this camera and time"});
+        const stamp = tile.hasFrame ? backend.frameTime(tile.token) : 0;
+        // Seamless resume keeps the previous picture until the new decoder delivers.
+        if (stamp <= 0 || stamp === view.resumeStamp)
+            return;
+        if (!view.token) {
+            if (view.pause && !pausedAt) {
+                pause();
+                view.held = pausedAt;
+            }
+            if (!view.wait)
+                return finishAgentView({});
+            if (wall.expansion !== (solo >= 0 ? 1 : 0))
+                return;
+            view.token = tile.token;
+            view.frame = stamp;
+            backend.confirmView(view.request);
+        } else if (presented) {
+            if (view.token !== tile.token || view.pause !== !!pausedAt || (pausedAt && stamp !== view.frame))
+                return finishAgentView({error: "Playback changed before presentation"});
+            finishAgentView({displayed: true, requested_time: view.requested, actual_frame_time: view.frame,
+                             paused: !!pausedAt, fullscreen: solo >= 0, zoom: tile.zoom,
+                             center_x: tile.centerX, center_y: tile.centerY});
+        }
+    }
+
+    Timer {
+        running: !!agentView
+        interval: 30
+        repeat: true
+        onTriggered: checkAgentView(false)
+    }
+
     function inspectLive(index) {
         if (!start || !order.includes(index))
             return;
@@ -1120,18 +1219,21 @@ ApplicationWindow {
         markIn = saved.markIn;
         markOut = saved.markOut;
         bar.requestPaint();
-        if (saved.paused) {
-            // Detach live sinks before requesting the saved still on each
-            // camera. The revision timer will use the paused step path.
-            pausedAt = saved.stamp;
-            for (const i of order) {
-                const tile = tiles.itemAt(i);
-                if (tile?.watching) {
-                    tile.stop();
-                    tile.liveSession = false;
-                    tile.mode = "";
-                    tile.status = "Connecting…";
-                }
+        if (saved.paused)
+            holdSeek(saved.stamp);
+    }
+
+    // Called immediately after seek(). Detach the old sinks so the revision
+    // timer requests a still on every visible camera, without starting playback.
+    function holdSeek(stamp) {
+        pausedAt = stamp;
+        for (const i of order) {
+            const tile = tiles.itemAt(i);
+            if (tile?.watching) {
+                tile.stop();
+                tile.liveSession = false;
+                tile.mode = "";
+                tile.status = "Connecting…";
             }
         }
     }
@@ -1358,6 +1460,10 @@ ApplicationWindow {
     }
 
     Connections {
+        function onViewPresented(request) {
+            if (agentView?.request === request)
+                checkAgentView(true);
+        }
         function onSnapshotSaved(saved) {
             snapshotTarget?.snapshotFeedback(saved);
             snapshotTarget = null;
@@ -1372,32 +1478,8 @@ ApplicationWindow {
                 toast("MCP could not start. Check for another viewer.", true, "Settings");
                 break;
             case "mcpShow":
-                if (connected && mcpEnabled && mcpControl && backend.mcpCurrent(e.epoch)) {
-                    const camera = cameras.findIndex(c => c.id === e.id);
-                    if (camera < 0)
-                        break;
-                    const expand = e.fullscreen ?? (e.keep && solo >= 0);
-                    if (solo >= 0 && !expand)
-                        fullscreen(solo);
-                    select(camera);
-                    if (!e.keep) {
-                        day = midnight(e.stamp || Date.now(), 0);
-                        seek(e.stamp);
-                        bar.resetView();
-                    }
-                    if (expand && solo < 0)
-                        fullscreen(camera);
-                    else if (expand && solo !== camera) {
-                        wall.expandingIndex = camera;
-                        solo = camera;
-                    }
-                    const tile = tiles.itemAt(camera);
-                    if (tile) {
-                        tile.zoom = e.zoom ?? tile.zoom;
-                        // Apply before the first frame. The tile clamps the crop once its size is known.
-                        tile.focusPoint = Qt.point(e.x ?? tile.focusPoint.x, e.y ?? tile.focusPoint.y);
-                    }
-                }
+                if (connected && mcpEnabled && mcpControl && backend.mcpCurrent(e.epoch))
+                    showForAgent(e);
                 break;
             case "resources":
                 resourceButton.sample = e;
@@ -2600,6 +2682,7 @@ ApplicationWindow {
                     property string requestedQuality: "high"
                     property int token: 0
                     property int stepToken: 0
+                    readonly property bool loadingView: restart.running || stepToken !== 0 || status === "Connecting…"
                     readonly property CameraHealth health: CameraHealth {
                         stateName: tile.modelData.connection || "Unknown"
                         onRestored: {
