@@ -294,6 +294,7 @@ ApplicationWindow {
     property var order: []
     property int active: -1
     property int solo: -1
+    property bool hideSoloTimeline: false
     property int gridVisibility: Window.Windowed
     property int serial: 0
     property int sessionToken: 0
@@ -2753,7 +2754,7 @@ ApplicationWindow {
                     required property int index
                     required property var modelData
                     property int slot: order.indexOf(index)
-                    readonly property real controlsLeft: captureButton.x - (solo === index ? 42 : 0)
+                    readonly property real controlsLeft: captureButton.x - (solo === index ? 84 : 0)
                     readonly property real expanded: wall.expandingIndex === index ? wall.expansion : 0
                     readonly property bool backgroundFeed: solo >= 0 && solo !== index
                     property bool watching: connected && order.includes(index) && (!backgroundFeed || app.keepStreams || wall.expansion < 1)
@@ -3435,9 +3436,13 @@ ApplicationWindow {
 
                     MouseArea {
                         anchors.fill: parent
-                        acceptedButtons: Qt.RightButton
+                        acceptedButtons: solo < 0 ? Qt.RightButton | Qt.MiddleButton : Qt.RightButton
                         onWheel: wheel => wheel.accepted = false
                         onClicked: m => {
+                            if (m.button === Qt.MiddleButton) {
+                                app.remove(tile.index);
+                                return;
+                            }
                             app.active = tile.index;
                             feedMenu.camera = tile;
                             feedMenu.popup(mapToItem(app.contentItem, m.x, m.y));
@@ -4119,12 +4124,12 @@ ApplicationWindow {
         Rectangle {
             id: footer
 
-            visible: connected && cameras.length > 0
+            visible: connected && cameras.length > 0 && (solo < 0 || !app.hideSoloTimeline)
             anchors.left: parent.left
             anchors.leftMargin: rail.width * (1 - wall.expansion)
             anchors.right: parent.right
             anchors.bottom: parent.bottom
-            height: cameras.length ? 172 : 0
+            height: visible ? 172 : 0
             color: panel
 
             RowLayout {
@@ -4836,11 +4841,32 @@ ApplicationWindow {
 
         }
 
+        HeaderButton {
+            id: timelineToggle
+            visible: soloBell.visible
+            z: 4
+            x: visible ? (tiles.itemAt(solo)?.controlsLeft || 0) : 0
+            y: 10
+            implicitHeight: 29
+            text: app.hideSoloTimeline ? app.t("Show timeline") : app.t("Hide timeline")
+            onClicked: app.hideSoloTimeline = !app.hideSoloTimeline
+            drawIcon: c => {
+                c.roundedRect(3, 3, 18, 18, 2, 2);
+                c.moveTo(3, 16);
+                c.lineTo(21, 16);
+                const dy = app.hideSoloTimeline ? 2 : -2;
+                c.moveTo(8, 10 + dy);
+                c.lineTo(12, 10 - dy);
+                c.lineTo(16, 10 + dy);
+            }
+            onTextChanged: contentItem.children[0].requestPaint()
+        }
+
         NotificationBell {
             id: soloBell
             visible: solo >= 0 && wall.expansion === 1
             z: 4
-            x: visible ? (tiles.itemAt(solo)?.controlsLeft || 0) : 0
+            x: timelineToggle.x + timelineToggle.width + 6
             y: 10
             implicitHeight: 29
         }

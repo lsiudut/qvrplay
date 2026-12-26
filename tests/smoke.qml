@@ -579,6 +579,12 @@
             if (stage === 8) {
                 check(solo === 1 && app.visibility === Window.FullScreen, "Expand from maximized grid");
                 check(soloBell.visible && soloBell.x > 0, "Fullscreen notifications");
+                const tile = tiles.itemAt(1);
+                const h = tile.height;
+                pointerEvents.mouseClick(tile, tile.width / 2, tile.height / 2, Qt.MiddleButton, Qt.NoModifier, 1);
+                check(solo === 1 && order.includes(1), "Middle click only closes grid tiles");
+                pointerEvents.mouseClick(timelineToggle, 16, 14, Qt.LeftButton, Qt.NoModifier, 1);
+                check(!footer.visible && tile.height > h && timelineToggle.visible, "Hide timeline and expand video");
                 soloBell.clicked();
                 check(soloBell.popup.visible && !unread, "Read in fullscreen");
                 pointerEvents.keyClick(Qt.Key_Escape, Qt.NoModifier, 1);
@@ -592,9 +598,13 @@
                 check(solo === -1 && app.visibility === Window.Maximized, "Escape restores maximized grid");
                 check(tiles.itemAt(2).token === peerToken && tiles.itemAt(2).visible &&
                       backend.frameTime(peerToken) > peerStamp, "Hidden stream advances without reconnecting");
+                check(footer.visible && !timelineToggle.visible, "Grid always shows timeline");
                 fullscreen(0);
             }
             if (stage === 10) {
+                check(!footer.visible, "Remember fullscreen timeline choice");
+                pointerEvents.mouseClick(timelineToggle, 16, 14, Qt.LeftButton, Qt.NoModifier, 1);
+                check(footer.visible && footer.height > 0, "Restore fullscreen timeline");
                 let exitButton = tiles.itemAt(0).children.find(item => item.text === app.t("Exit"));
                 pointerEvents.mouseClick(exitButton, exitButton.width / 2, exitButton.height / 2, Qt.LeftButton, Qt.NoModifier, 1);
             }
@@ -959,6 +969,10 @@
                 const row = bookmarkList.itemAtIndex(0);
                 pointerEvents.mouseClick(row, 34, 20, Qt.LeftButton, Qt.NoModifier, 1);
                 check(active === 0 && app.start === savedStamp && !bookmarkPopup.visible, "Bookmark restores camera and time");
+                const tile = tiles.itemAt(2);
+                const count = order.length;
+                pointerEvents.mouseClick(tile, tile.width / 2, tile.height / 2, Qt.MiddleButton, Qt.NoModifier, 1);
+                check(order.length === count - 1 && !order.includes(2) && active === 0, "Middle click closes just the targeted tile");
                 pointerEvents.mouseClick(gridBell, 15, 15, Qt.LeftButton, Qt.NoModifier, 1);
                 check(gridBell.popup.visible && !unread && !notice, "Opening notifications clears unread dot");
                 Qt.callLater(() => gridBell.popup.contentItem.parent.grabToImage(image => {
