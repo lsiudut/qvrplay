@@ -390,7 +390,43 @@ extern "C" fn request(s: *const c_char) {
 unsafe extern "C" {
     fn run_ui(qml: *const c_char, window_settings: *const c_char) -> i32;
 }
+fn print_help() {
+    println!(
+        "QVR Play {} — desktop viewer for QNAP QVR Pro
+
+Usage: qvrplay [--demo] [--debug]
+       qvrplay --mcp
+       qvrplay --events
+
+Run without arguments to open the login window.
+
+  --demo         Explore the viewer with offline sample cameras
+  --debug        Append diagnostics to qvrplay.log in the current directory
+  --mcp          Connect an MCP client over stdio to a running viewer
+                 Enable MCP in the viewer settings first
+  --events       Run the HTTPS receiver for QVR event action URLs
+                 Set QVRPLAY_BIND, QVRPLAY_CERT, QVRPLAY_KEY,
+                 QVRPLAY_SECRET and QVRPLAY_INDEX before starting",
+        env!("QVRPLAY_VERSION")
+    );
+    #[cfg(windows)]
+    println!("  --check-onnx   Test ONNX Runtime and exit (add --debug for details)");
+    println!(
+        "  -h, --help     Show this help and exit
+  -V, --version  Print the version and exit
+
+For standalone MCP without a desktop viewer, see qvrplay-mcp --help."
+    );
+}
+
 fn main() {
+    if std::env::args_os()
+        .skip(1)
+        .any(|arg| arg == "--help" || arg == "-h")
+    {
+        print_help();
+        return;
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--mcp")) {
         unsafe { mcp::mcp_main() };
         return;
