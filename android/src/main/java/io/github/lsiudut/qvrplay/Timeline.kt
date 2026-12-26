@@ -4,7 +4,13 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
@@ -132,23 +138,94 @@ fun Timeline(day: LocalDate, stamp: Long, ranges: List<JSONObject>, events: List
     val left = (center - span/2).coerceIn(begin, end - span)
     val latestLeft by rememberUpdatedState(left)
     val latestSeek by rememberUpdatedState(seek)
+    val latestStamp by rememberUpdatedState(stamp)
+    val haptic = LocalHapticFeedback.current
+    var preview by remember(day) { mutableStateOf<Long?>(null) }
+    val height by animateDpAsState(if (preview == null) 48.dp else 72.dp, tween(150), label = "Timeline height")
+    val visibleSpan = if (preview == null) span else 60_000L
+    val visibleLeft = preview?.let { it - visibleSpan / 2 } ?: left
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            for (i in 0..2) Text(time(left + span*i/2), color = Muted, style = MaterialTheme.typography.labelSmall)
+        Box(Modifier.fillMaxWidth()) {
+            for (i in 0..2) {
+                val tick = visibleLeft + visibleSpan*i/2
+                if (preview != null && tick !in begin until end) continue
+                val selected = preview != null && i == 1
+                val alignment = when (i) {
+                    0 -> Alignment.CenterStart
+                    1 -> Alignment.Center
+                    else -> Alignment.CenterEnd
+                }
+                Text(time(tick), Modifier.align(alignment),
+                    color = if (selected) Mint else Muted,
+                    style = if (selected) MaterialTheme.typography.titleMedium else MaterialTheme.typography.labelSmall)
+            }
         }
-        Canvas(Modifier.fillMaxWidth().height(48.dp).background(Panel)
-            .pointerInput(day) { detectTapGestures { point ->
-                latestSeek(min(System.currentTimeMillis(),latestLeft + (point.x / size.width * span).toLong()))
-            } }
+        Canvas(Modifier.fillMaxWidth().height(height).background(Panel)
+            .pointerInput(day) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    val origin = latestLeft
+                    val limit = min(System.currentTimeMillis(), end - 1).coerceAtLeast(begin)
+                    fun at(x: Float) = (origin + (x.toDouble() / size.width * span).toLong()).coerceIn(begin, limit)
+                    // Until timeout, leave movement and multi-touch to the normal pan/pinch detector.
+                    val finished = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                        while (true) {
+                            val change = awaitPointerEvent().changes.singleOrNull() ?: break
+                            if (change.isConsumed || (change.position - down.position).getDistance() > viewConfiguration.touchSlop) break
+                            if (!change.pressed) {
+                                change.consume()
+                                latestSeek(at(change.position.x))
+                                break
+                            }
+                        }
+                        true
+                    }
+                    if (finished != null) return@awaitEachGesture
+
+                    val playheadX = (latestStamp - origin).toFloat() / span * size.width
+                    val start = if (playheadX in 0f..size.width.toFloat() && abs(playheadX - down.position.x) <= 8.dp.toPx())
+                        latestStamp else at(down.position.x)
+                    val scrub = FineScrub(start, begin, limit)
+                    preview = scrub.stamp
+                    try {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        while (true) {
+                            // Claim the drag before the transform detector sees it.
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val change = event.changes.singleOrNull()
+                            if (change == null || change.isConsumed || change.id != down.id) {
+                                event.changes.forEach { it.consume() }
+                                break
+                            }
+                            change.consume()
+                            val dx = (change.position.x - change.previousPosition.x) / density
+                            scrub.move(dx, change.uptimeMillis - change.previousUptimeMillis)
+                            preview = scrub.stamp
+                            if (!change.pressed) {
+                                if (scrub.stamp !in origin..(origin + span)) center = scrub.stamp
+                                latestSeek(scrub.stamp)
+                                break
+                            }
+                        }
+                    } finally {
+                        preview = null
+                    }
+                }
+            }
             .pointerInput(day) { detectTransformGestures { focus, pan, zoom, _ ->
                 val next = (span / zoom).toLong().coerceIn(60000,end-begin)
                 center = (latestLeft + ((span-next)*focus.x/size.width - pan.x*span/size.width).toLong())
                     .coerceIn(begin, end-next) + next/2
                 span = next
             } }) {
-            fun x(t: Long) = (t-left).toFloat() / span * size.width
-            for (i in 0..24) drawLine(Muted.copy(alpha=.22f), Offset(size.width*i/24,0f),
-                Offset(size.width*i/24,size.height))
+            fun x(t: Long) = (t-visibleLeft).toFloat() / visibleSpan * size.width
+            val divisions = if (preview == null) 24 else 60
+            for (i in 0..divisions) {
+                val tick = size.width*i/divisions
+                val major = preview != null && i % 5 == 0
+                drawLine(Muted.copy(alpha = if (major) .55f else .22f),
+                    Offset(tick, if (preview != null && !major) size.height*.75f else 0f), Offset(tick,size.height))
+            }
             val items = ranges + events
             for (alarm in listOf(false,true)) for (r in items) {
                 if (r.optBoolean("event") != alarm) continue
@@ -158,7 +235,8 @@ fun Timeline(day: LocalDate, stamp: Long, ranges: List<JSONObject>, events: List
                 drawRect(if (alarm) Alarm else Mint.copy(alpha=.55f), Offset(a, size.height*.25f),
                     Size(max(3f,b-a),size.height*.5f))
             }
-            drawLine(Color.White, Offset(x(stamp),0f), Offset(x(stamp),size.height), 2.dp.toPx())
+            val cursor = x(preview ?: stamp)
+            drawLine(Color.White, Offset(cursor,0f), Offset(cursor,size.height), 2.dp.toPx())
         }
     }
 }
