@@ -74,7 +74,7 @@ void publishPreview(int token, QImage image) {
 }
 
 // Only the serialized agent worker uses this reserved preview slot.
-extern "C" const char *take_mcp_image() {
+extern "C" void take_mcp_image(void *out, void (*copy)(void *, const char *)) {
   auto &m = mailbox();
   QImage image;
   {
@@ -83,11 +83,8 @@ extern "C" const char *take_mcp_image() {
   }
   QBuffer buffer;
   buffer.open(QIODevice::WriteOnly);
-  if (image.isNull() || !image.save(&buffer, "JPEG", 86))
-    return nullptr;
-  static thread_local QByteArray encoded;
-  encoded = buffer.data().toBase64();
-  return encoded.constData();
+  if (!image.isNull() && image.save(&buffer, "JPEG", 86))
+    copy(out, buffer.data().toBase64().constData());
 }
 
 class Previews final : public QQuickImageProvider {

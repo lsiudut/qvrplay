@@ -30,7 +30,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/work"
           docker run --rm -e QVRPLAY_VERSION -e CARGO_TARGET_DIR=/work \
             -v "$GITHUB_WORKSPACE:/source:ro" -v "$RUNNER_TEMP/work:/work" \
-            qvrplay-mingw bash packaging/windows-build.sh
+            qvrplay-mingw bash -ec '
+              bash packaging/windows-build.sh
+              python3 ci/windows/check-imports.py "/work/windows/QVRPlay-$QVRPLAY_VERSION-win64"
+            '
           zip="$RUNNER_TEMP/work/windows/QVRPlay-$QVRPLAY_VERSION-win64.zip"
           unzip -tq "$zip"
           unzip -p "$zip" "QVRPlay-$QVRPLAY_VERSION-win64/qvrplay.exe" > "$RUNNER_TEMP/qvrplay.exe"
@@ -98,6 +101,9 @@ jobs:
               }
             } until ($done)
             Write-Host ('qvrplay exited with 0x{0:X8}' -f $process.ExitCode)
+            if ($process.ExitCode -eq 0xC0000139) {
+              throw 'Windows could not find a required DLL entry point during startup.'
+            }
             if ($process.ExitCode -ne 0 -or !($log -match 'ONNX Runtime session builder ready')) {
               throw 'The packaged ONNX Runtime could not initialize.'
             }

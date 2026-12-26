@@ -576,8 +576,14 @@ fn live_keyframe(q: &Qvr, id: &str, cancel: &Cancel, slot: i32) -> Result<()> {
 // A single MCP call runs at a time. This negative token never enters the
 // viewer's generation space. Take the image immediately after publishing it.
 pub fn agent_frame(q: &Qvr, id: &str, at: Option<i64>, cancel: &Cancel) -> Result<String> {
+    use std::ffi::{CStr, c_char};
     unsafe extern "C" {
-        fn take_mcp_image() -> *const std::ffi::c_char;
+        fn take_mcp_image(out: *mut c_void, copy: extern "C" fn(*mut c_void, *const c_char));
+    }
+    // Qt calls this synchronously while its temporary base64 string is alive.
+    extern "C" fn copy(out: *mut c_void, data: *const c_char) {
+        let encoded = unsafe { CStr::from_ptr(data) };
+        unsafe { *out.cast::<Vec<u8>>() = encoded.to_bytes().to_vec() };
     }
     const SLOT: i32 = i32::MIN;
     if let Some(t) = at {
@@ -616,9 +622,8 @@ pub fn agent_frame(q: &Qvr, id: &str, at: Option<i64>, cancel: &Cancel) -> Resul
             "No live frame"
         );
     }
-    let ptr = unsafe { take_mcp_image() };
-    ensure!(!ptr.is_null(), "JPEG encoding failed");
-    Ok(unsafe { std::ffi::CStr::from_ptr(ptr) }
-        .to_str()?
-        .to_owned())
+    let mut encoded = Vec::<u8>::new();
+    unsafe { take_mcp_image((&raw mut encoded).cast(), copy) };
+    ensure!(!encoded.is_empty(), "JPEG encoding failed");
+    Ok(String::from_utf8(encoded)?)
 }
