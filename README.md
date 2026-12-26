@@ -2,27 +2,60 @@
 
 An independent viewer for **QNAP QVR Pro**. Watch live video, find a motion event and follow it across cameras without losing your place.
 
-[Downloads](https://github.com/lsiudut/qvrplay/releases) · [Linux](#linux) · [Arch Linux](#arch-linux) · [Android preview](#android-preview) · [Windows preview](#windows-preview) · [User guide](docs/guide.md)
+[Downloads](https://github.com/lsiudut/qvrplay/releases) · [Desktop](#desktop) · [MCP](#ai-camera-review-with-mcp) · [Linux](#linux) · [Arch Linux](#arch-linux) · [Android preview](#android-preview) · [Windows preview](#windows-preview) · [User guide](docs/guide.md)
 
 ## Desktop
 
-![Four live cameras with timestamps and bitrates above a shared recording timeline](docs/live.png)
+![Four live cameras with timestamps and bitrates, CPU, GPU and RAM meters, and a shared recording timeline](docs/live.png)
 
-Drag cameras into the grid, double-click for fullscreen and scroll to zoom. Seek once to replay the same moment on every camera. By default QVR Play switches streams as you resize the grid. On desktop and Android, choose **Live stream → High** or **Sub** in settings to lock the stream quality.
+Drag cameras into the grid. Seek once to replay the same moment on every feed. Double-click a camera for fullscreen with its own timeline, calendar and bookmarks. Scroll to zoom the video or timeline, **Shift+scroll** to pan through time and **Esc** to return to the synchronized grid.
 
-- **Listen to a camera.** Turn on audio in Settings to hear the active feed. Both desktop and Android can show timestamps and bitrate, and warn when playback falls behind.
-- **Review motion.** Pick an alert to jump to the recording. The motion filter hides stop notifications. Choose **All events** for the full log.
-- **Bookmark a moment.** Right-click the timeline to flag a time for the active camera. Click a flag to replay it or open **Bookmarks** to jump across cameras and dates.
-- **Inspect a frame.** Press **Space** to pause, click **‹** or **›** to step and press **S** to save the displayed frame.
-- **Export a clip.** Choose **Clip** on an alert to select 10 seconds before and 20 seconds after it. Adjust the range and export a silent MP4.
-- **[Connect an AI client](docs/guide.md#local-mcp-access).** Optional local MCP tools can search events and sample live or recorded frames. Access is off by default.
+- **Find motion.** Click an alert to replay it. Orange outlines mark recorded motion. Red means motion happening now, even during replay. Click **LIVE** to check it, then **Return to playback** to pick up where you left off.
+- **Bookmark or export.** Right-click the timeline to flag a moment for the active camera. Drag to select a range or choose **Clip** on an alert for 10 seconds before and 20 seconds after the event. Export the selection as a silent MP4.
+- **Adjust a feed.** **Auto** picks a stream based on tile size. Right-click a camera and choose **Quality** to prefer its main stream for detail or its substream to save bandwidth.
+- **Check performance.** Click **Available** in the header to switch from free system resources to QVR Play’s CPU and memory use. Linux also shows GPU activity when available.
 - **Run [local YOLO detection](docs/guide.md#local-object-detection).** Choose an ONNX model in Settings and enable detection on individual feeds.
 
-![Four paused views with motion alerts, two bookmark flags and a 30-second clip selected for the loading bay](docs/alerts.png)
+![Four cameras paused at the same instant, with the loading bay outlined in orange, two bookmarks and a 30-second clip selected](docs/alerts.png)
+
+### Mark a paused frame
+
+Press **Space** to pause. Click **‹** or **›** to step one frame at a time. In fullscreen, choose **Arrow** or **Box**, pick a color and drag on the picture. The marks stay aligned as you zoom and pan. **Ctrl+Z** undoes the last mark.
+
+![Fullscreen loading bay with a yellow box around a van, a cyan arrow, the drawing toolbar and the camera timeline](docs/annotations.png)
+
+Press **S** to save a PNG or **Ctrl+click** the camera icon to copy the frame. Both preserve your drawings at the original resolution. Resuming, seeking or stepping clears the marks and closes the snapshot window.
+
+<details>
+<summary>Pop out the whole frame while the main view stays zoomed in</summary>
+
+![Separate snapshot window with the marked van, frame timestamp, Copy, Save snapshot and Resume all](docs/snapshot.png)
+</details>
+
+## AI camera review with MCP
+
+> Show me the van at the loading bay. Pause when it arrives, zoom in and draw a box around it.
+
+An AI client using the Model Context Protocol (MCP) can search events, check camera health and sample live or recorded images. **Allow viewer control** also lets it select cameras, seek, pause, zoom, bookmark and [mark a frame](docs/guide.md#show-a-paused-frame). The agent can wait for the viewer to confirm the displayed frame’s timestamp.
+
+- **[Desktop](docs/guide.md#local-mcp-access)** — Enable **Settings → MCP → Local MCP access** and copy the client configuration. Access and viewer control are both off by default. Your client may send images and event details to its AI provider.
+- **[Headless Linux](docs/headless.md)** — Build the read-only server with `cargo build --release --locked -p qvrplay-mcp`. It can connect to several recorders at once, reuse named sessions and reconnect on demand. No desktop or Qt installation is required.
+
+<details>
+<summary>Named sessions and MCP permissions</summary>
+
+Give each recorder login a name. **Remember password** uses Secret Service on Linux or Credential Manager on Windows. The [server guide](docs/headless.md#session-and-password-options) covers unattended login and temporary sessions.
+
+<p align="center">
+  <img src="docs/login.png" width="38%" alt="Sign-in with a named Workshop session and optional password storage">
+  &nbsp;&nbsp;
+  <img src="docs/mcp.png" width="42%" alt="MCP settings with separate switches for local access and viewer control">
+</p>
+</details>
 
 ## Android preview
 
-Install the signed ARM64 APK from [Releases](https://github.com/lsiudut/qvrplay/releases) on **Android 10 or later**. Watch one camera at a time. Tap a motion event to replay it, pinch to zoom, or use the calendar to jump to a precise time.
+Install the signed ARM64 APK from [Releases](https://github.com/lsiudut/qvrplay/releases) on **Android 10 or later**. Tap a motion event to replay it, pinch to zoom, or use the calendar to jump to a precise time. Like the desktop viewer, Android supports audio, timestamp and bitrate overlays, **Auto**, **High** and **Sub** stream settings, and warnings when playback falls behind.
 
 **Follow a car across cameras.** During replay in portrait mode, swipe down on the video to pause. Every camera preview shows the same instant. Tap another view to continue from that point. In live view, switching cameras keeps you live.
 
@@ -30,24 +63,29 @@ Install the signed ARM64 APK from [Releases](https://github.com/lsiudut/qvrplay/
 
 Tap the camera name to open the picker, or swipe left or right with one finger on unzoomed video to switch directly.
 
-<details>
-<summary>Android screenshots · Playback, camera picker, sign-in and notifications</summary>
+**Find the exact second.** Hold the timeline until the phone vibrates and the scale expands to one minute. Swipe quickly to cover minutes, then slow down for one-second adjustments. Release to play. The timeline keeps its zoom and position when you return from fullscreen.
 
 <p align="center">
-  <img src="docs/android-review.png" width="40%" alt="Android playback with a recording timeline and scrollable motion thumbnails">
+  <img src="docs/android-review.png" width="34%" alt="Android playback with the full-day timeline, Snap and Copy controls, and motion thumbnails">
   &nbsp;&nbsp;
-  <img src="docs/android-picker.png" width="40%" alt="Android camera picker showing three other angles at the paused time of 14:32:16">
+  <img src="docs/android-fine-search.png" width="34%" alt="Long press expands the Android timeline to a minute centered on 14:32:06">
 </p>
+
+**Snap** saves the displayed frame to the gallery. **Copy** puts it on the clipboard. **Save last 30s** exports a clip ending at the displayed time.
+
+<details>
+<summary>Camera picker, saved logins and notification history</summary>
+
 <p align="center">
-  <img src="docs/android-login.png" width="40%" alt="Android sign-in screen with the QVR Play logo and a red dot on the notification bell">
-  &nbsp;&nbsp;
-  <img src="docs/android-notifications.png" width="40%" alt="Android notification history showing when snapshots and a video clip were saved">
+  <img src="docs/android-picker.png" width="31%" alt="Other camera angles at the paused playback time">
+  <img src="docs/android-login.png" width="31%" alt="Android sign-in with optional password storage">
+  <img src="docs/android-notifications.png" width="31%" alt="Notification history for snapshots and clips">
 </p>
 </details>
 
-Save a snapshot or the last 30 seconds to the gallery. The app remembers recent recorders and can encrypt saved passwords using Android Keystore. See the [Android build and installation guide](android/README.md).
+Android remembers recent recorders and can encrypt saved passwords using Android Keystore. See the [Android build and installation guide](android/README.md).
 
-*The animation combines simulated gestures and a 3D car scene with Android screens rendered by Robolectric. Screenshots use synthetic footage and sample events. The desktop offline demo uses moving test patterns.*
+*Screenshots use synthetic footage and sample data. The animation combines simulated gestures and a 3D car scene with Android screens rendered by Robolectric. The desktop offline demo uses moving test patterns.*
 
 ## Linux
 
@@ -58,7 +96,7 @@ chmod +x QVRPlay-*-x86_64.AppImage
 ./QVRPlay-*-x86_64.AppImage --demo
 ```
 
-Omit `--demo` to connect over HTTPS. Name a session and optionally enable **Remember password** to reuse it in the viewer or the [standalone MCP server](docs/headless.md). Clear **Allow untrusted certificates** to verify the recorder’s identity. Only allow untrusted certificates on a trusted network.
+Omit `--demo` to connect over HTTPS. Clear **Allow untrusted certificates** to verify the recorder’s identity. Only allow untrusted certificates on a trusted network.
 
 Linux automatically selects [VA-API or VDPAU](docs/guide.md#video-performance) when available. Compatible VA-API systems support zero-copy display via DMA-BUF. The AppImage includes ONNX Runtime for CPU detection.
 
