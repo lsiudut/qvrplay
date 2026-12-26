@@ -52,7 +52,7 @@ opencode mcp list
 
 The client launches `qvrplay --mcp` over stdio. Each tool call reaches the viewer through a local socket or Windows named pipe. Run `qvrplay --help` for launch options.
 
-Ask the agent to call `get_status`, then `list_cameras`. Pass the returned `session_id` on subsequent calls to catch a viewer restart or login change. If the client connects but the viewer does not respond, see [connection checks and error codes](docs/guide.md#check-a-desktop-connection).
+Ask the agent to call `get_status`, then `list_cameras`. Reuse the short camera alias (such as `cam2`) or an exact unique name. Pass the returned `session_id` on subsequent calls to catch a viewer restart or login change. If the client connects but the viewer does not respond, see [connection checks and error codes](docs/guide.md#check-a-desktop-connection).
 
 <details>
 <summary>Named sessions and MCP permissions</summary>

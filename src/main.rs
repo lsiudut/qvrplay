@@ -194,7 +194,7 @@ extern "C" fn request(s: *const c_char) {
                         let q = Arc::new(q);
                         let bookmarks = bookmarks::Store::open(&host, &user, &cams).ok();
                         state.q = Some(q.clone());
-                        state.mcp.cameras = cams.clone();
+                        state.mcp.cameras = cams.clone().into();
                         let (enabled, control) = (state.mcp_enabled, state.mcp_control);
                         state.mcp.configure(enabled, control);
                         state.bookmarks = bookmarks;
@@ -248,7 +248,7 @@ extern "C" fn request(s: *const c_char) {
         }
         "logout" => {
             state.mcp.configure(false, false);
-            state.mcp.cameras.clear();
+            state.mcp.cameras = Default::default();
             state.bookmarks = None;
             state.histories.clear();
             for (_, c) in state.jobs.drain() {

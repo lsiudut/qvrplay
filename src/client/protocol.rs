@@ -22,7 +22,7 @@ pub fn now() -> i64 {
 }
 
 pub fn tools() -> Value {
-    let camera = json!({"type":"string","description":"Exact camera ID from list_cameras"});
+    let camera = json!({"type":"string","description":"Prefer the short alias from list_cameras (e.g. cam1). Also accepts a full ID or exact unique camera name. Case-sensitive."});
     let stamp =
         json!({"type":"integer","minimum":1,"description":"Unix milliseconds, no later than now"});
     let start = json!({"type":"integer","minimum":1,"description":"Start in Unix milliseconds"});
@@ -47,7 +47,7 @@ pub fn tools() -> Value {
     json!([
         tool(
             "list_cameras",
-            "List accessible cameras, IDs, login-time metadata, current viewer time and control permissions.",
+            "List accessible cameras, short aliases, full IDs, login-time metadata, current viewer time and control permissions.",
             json!({}),
             &[],
             true

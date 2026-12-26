@@ -62,7 +62,9 @@ with tempfile.TemporaryDirectory() as runtime:
         failure("list_cameras", "VIEWER_UNAVAILABLE")
         viewer = subprocess.Popen([app, "--demo"], env=env)
         info = wait_for_access(False)
-        assert len(info["cameras"]) == 4
+        assert [c["alias"] for c in info["cameras"]] == ["cam1", "cam2", "cam3", "cam4"]
+        partial = failure("snapshot", "UNKNOWN_CAMERA", camera="emo1")
+        assert partial["suggested_alias"] == "cam2" and "cam2" in partial["error"]
         at = info["now"] - 60000
         status = data("get_status")
         assert status["viewer_pid"] == viewer.pid and status["connected"] and status["signed_in"]
@@ -78,18 +80,19 @@ with tempfile.TemporaryDirectory() as runtime:
         assert data("get_status")["session_generation"] != status["session_generation"]
         failure("show_camera", "SESSION_CHANGED", camera="demo1", session_id=info["session_id"])
         assert "entries" in data("list_events", session_id=current["session_id"])
+        assert "entries" in data("list_events", camera="Workshop")
         assert "states" in data("camera_health")
-        assert data("recordings", camera="demo1", start=at, end=at+3000)["id"] == "demo1"
+        assert data("recordings", camera="cam2", start=at, end=at+3000)["id"] == "demo1"
         for name, args, expected in [("snapshot", {}, 1), ("watch_camera", dict(at=at, count=2), 2),
                                      ("watch_camera", dict(count=2, interval_ms=1000), 2)]:
-            result = call(name, camera="demo1", **args)
+            result = call(name, camera="cam2", **args)
             assert not result.get("isError"), result
             images = [base64.b64decode(item["data"], validate=True)
                       for item in result["content"] if item["type"] == "image"]
             assert len(images) == expected
             assert all(img.startswith(b"\xff\xd8") and img.endswith(b"\xff\xd9") for img in images)
-        assert data("add_bookmark", camera="demo1", at=at)["saved"]
-        assert data("list_bookmarks") == [dict(id="demo1", stamp=at)]
+        assert data("add_bookmark", camera="Workshop", at=at)["saved"]
+        assert data("list_bookmarks", camera="cam2") == [dict(id="demo1", stamp=at)]
         for invalid in [dict(paused=1), dict(wait_for_frame="yes"), dict(zoom=9), dict(center_x=-0.1), dict(center_y="0"), dict(at=at, keep_time=True)]:
             assert rpc("tools/call", dict(name="show_camera", arguments=dict(camera="demo1", **invalid)))["error"]["code"] == -32602
         live = data("show_camera", session_id=current["session_id"], camera="demo2", paused=True, wait_for_frame=True)
@@ -101,13 +104,13 @@ with tempfile.TemporaryDirectory() as runtime:
         assert data("show_camera", camera="demo0", at=at-5000)["queued"]
         drawings = [dict(type="box", x1=.1, y1=.2, x2=.45, y2=.65),
                     dict(type="arrow", color="red", x1=.8, y1=.75, x2=.48, y2=.45)]
-        held = data("show_camera", camera="demo1", at=at, fullscreen=True, snapshot_window=True,
+        held = data("show_camera", camera="cam2", at=at, fullscreen=True, snapshot_window=True,
                     annotations=drawings, wait_for_frame=True, zoom=2)
         assert held["annotation_count"] == 2 and held["snapshot_window"], held
         assert held["displayed"] and held["paused"] and held["fullscreen"] and held["zoom"] == 2, held
         assert held["requested_time"] == at and 0 <= at - held["actual_frame_time"] < 100, held
         time.sleep(.35)
-        same = data("show_camera", camera="demo1", keep_time=True, wait_for_frame=True, zoom=3)
+        same = data("show_camera", camera="Workshop", keep_time=True, wait_for_frame=True, zoom=3)
         assert same["actual_frame_time"] == held["actual_frame_time"] and same["paused"], same
         assert same["annotation_count"] == 2 and same["snapshot_window"], same
         assert list(Path(runtime).glob("QVR-2-*.png")), "Missing annotated snapshot"

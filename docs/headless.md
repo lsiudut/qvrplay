@@ -30,6 +30,8 @@ For remote use, run the command over SSH with `ssh -T user@server /opt/qvrplay/q
 
 Only recorders selected at startup are exposed. Call `list_sessions` for their labels. With multiple recorders, pass `session` on every other tool call. Use `list_cameras`, `camera_health`, `list_events`, `recordings`, `snapshot` and `watch_camera` for read-only access. When a request detects a lost session the server attempts to reconnect that recorder and retry once. After a failed reconnect it waits at least ten seconds before another attempt on demand. For interactive viewer control use the [desktop adapter](guide.md#local-mcp-access).
 
+Use the short `alias` from `list_cameras`, such as `{"session":"Office","camera":"cam2"}`. Each recorder has its own aliases. They follow camera IDs across discovery reordering during reconnect. Fetch the list again after restarting the server. Full recorder IDs and exact unique names also work. Duplicate names return matching aliases. A truncated ID can suggest an alias but cannot select a camera.
+
 ## Session and password options
 
 With a terminal and no selector, choose a saved session by number. An unknown selector fails. Missing passwords are prompted for only at a terminal. Unattended starts need an explicit selector and a saved password or password option. Use `--force-login` to create or replace a login. Supply options for each recorder after its selector.

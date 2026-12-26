@@ -141,12 +141,16 @@ with tempfile.TemporaryDirectory() as work:
         assert data("list_sessions")["sessions"] == ["Home","Office"]
         assert "error" in rpc("tools/call", name="list_cameras", arguments={})
         for label in ("Home", "Office"):
-            assert data("list_cameras", session=label)["cameras"][0]["name"] == label
+            camera = data("list_cameras", session=label)["cameras"][0]
+            assert camera["name"] == label and camera["alias"] == "cam2" and camera["id"] == "cam1"
+            assert "entries" in data("list_events", session=label, camera=label)
+        result = rpc("tools/call", name="snapshot", arguments=dict(camera="am1", session="Home"))["result"]
+        assert result["isError"] and result["structuredContent"]["suggested_alias"] == "cam2"
         servers[0].logins += 1  # expire just Home
         previous = [s.logins for s in servers]
-        assert data("list_events", session="Home")["entries"] == []
+        assert data("list_events", session="Home", camera="cam2")["entries"] == []
         assert [s.logins for s in servers] == [previous[0]+1,previous[1]]
-        jpg = tool("snapshot", session="Home", camera="cam1", at=int(time.time()*1000)-5000)[1]
+        jpg = tool("snapshot", session="Home", camera="cam2", at=int(time.time()*1000)-5000)[1]
         assert base64.b64decode(jpg["data"]).startswith(b"\xff\xd8")
         client.stdin.close()
         assert client.wait(timeout=5) == 0
