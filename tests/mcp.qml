@@ -22,6 +22,18 @@
         onTriggered: {
             if (!app.connected) return;
             if (++stage === 1 && (app.mcpEnabled || app.mcpControl)) Qt.exit(2);
+            if (stage === 2) {
+                const exe = "C:\\QVR Play\\qvrplay.exe";
+                const claude = JSON.parse(gridSettings.clientConfig("Claude Desktop", exe)).mcpServers.qvrplay;
+                const oc = JSON.parse(gridSettings.clientConfig("OpenCode", exe)).mcp.servers.qvrplay;
+                const codex = gridSettings.clientConfig("Codex", exe).split("\n");
+                if (claude.command !== exe || claude.args[0] !== "--mcp" ||
+                    oc.type !== "local" || oc.command[0] !== exe || oc.command[1] !== "--mcp" ||
+                    codex[0] !== "[mcp_servers.qvrplay]" || codex[1] !== "command = " + JSON.stringify(exe) ||
+                    codex[2] !== 'args = ["--mcp"]' || app.frameTimeout({}).code !== "FRAME_TIMEOUT" ||
+                    app.frameTimeout({received: 123}).code !== "PRESENTATION_TIMEOUT")
+                    Qt.exit(4);
+            }
             if (stage === 4 || stage === 29) {
                 gridSettings.open();
                 gridSettings.share = true;

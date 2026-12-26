@@ -41,6 +41,19 @@ An AI client using the Model Context Protocol (MCP) can search events, check cam
 - **[Desktop](docs/guide.md#local-mcp-access)** — Enable **Settings → MCP → Local MCP access** and copy the client configuration. Access and viewer control are both off by default. Your client may send images and event details to its AI provider.
 - **[Headless Linux](docs/headless.md)** — Build the read-only server with `cargo build --release --locked -p qvrplay-mcp`. It can connect to several recorders at once, reuse named sessions and reconnect on demand. No desktop or Qt installation is required.
 
+### Connect a desktop agent
+
+Keep the viewer open and signed in. In **Settings → MCP**, choose **Claude Desktop**, **OpenCode** or **Codex**, copy the configuration and apply your permissions. Merge the snippet into your client settings and reconnect. For OpenCode on Linux you can also run the following in your project.
+
+```sh
+opencode mcp add qvrplay -- /usr/bin/qvrplay --mcp
+opencode mcp list
+```
+
+The client launches `qvrplay --mcp` over stdio. Each tool call reaches the viewer through a local socket or Windows named pipe. Run `qvrplay --help` for launch options.
+
+Ask the agent to call `get_status`, then `list_cameras`. Pass the returned `session_id` on subsequent calls to catch a viewer restart or login change. If the client connects but the viewer does not respond, see [connection checks and error codes](docs/guide.md#check-a-desktop-connection).
+
 <details>
 <summary>Named sessions and MCP permissions</summary>
 

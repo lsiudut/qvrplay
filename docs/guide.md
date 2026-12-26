@@ -104,10 +104,17 @@ The models and exporter have [separate license terms](https://www.ultralytics.co
 The desktop viewer can share the active QVR Pro session with a local Model Context Protocol (MCP) client. Both switches default to off. For a first test, launch QVR Play with `--demo` and ask the client to list the cameras and take a snapshot of North gate.
 
 1. Open **Settings → MCP** and turn on **Local MCP access**. Leave **Allow viewer control** off for read-only access.
-2. Click **Copy MCP client configuration**, then **Apply**. Sign in if you opened settings on the login screen. **MCP** appears beside the camera count when active.
-3. Merge the copied JSON into your client's MCP configuration. For clients with separate fields, use the absolute path to the QVR Play executable or AppImage as the command and `--mcp` as its sole argument. Keep the desktop viewer open. The client starts a small stdio adapter and does not need the recorder password.
+2. Select **Claude Desktop**, **OpenCode** or **Codex**, click **Copy MCP client configuration**, then **Apply**. Sign in if you opened settings on the login screen. **MCP** appears beside the camera count when active.
+3. Merge the copied settings into the existing client configuration and reconnect the server. Keep other servers intact. Claude Desktop uses `mcpServers` in JSON, OpenCode 2.6 uses `mcp.servers` in JSON or JSONC, and Codex uses `[mcp_servers.qvrplay]` in TOML. For clients with separate fields, use the absolute path to the QVR Play executable or AppImage as the command and `--mcp` as its sole argument. Keep the desktop viewer open. The client starts a small stdio adapter and does not need the recorder password.
 
-For example, a system installation on Linux can use this configuration.
+For OpenCode on Linux you can also register the system executable from a terminal. Omit `--global` for project-only access.
+
+```sh
+opencode mcp add qvrplay --global -- /usr/bin/qvrplay --mcp
+opencode mcp list
+```
+
+For Claude Desktop, the equivalent configuration is
 
 ```json
 {
@@ -126,7 +133,8 @@ Signing out or disabling MCP stops access. The switches persist across logins, s
 
 | Tool | What it returns or changes |
 | --- | --- |
-| `list_cameras` | Accessible camera IDs and names, login-time metadata, current Unix time in milliseconds and viewer control permission |
+| `get_status` | Adapter and viewer versions, viewer PID, sign-in state, control permission, session ID and generation, and camera count. No recorder query. |
+| `list_cameras` | Accessible camera IDs and names, login-time metadata, session ID, current Unix time in milliseconds and viewer control permission |
 | `camera_health` | Current connection states and recent reconnects when the recorder allows them |
 | `list_events` | A page of surveillance events, optionally filtered by camera or motion. Defaults to the past hour. Follow `next` as `offset` while `more` is true, even for an empty filtered page. |
 | `recordings` | Recording and alarm intervals for one camera. Older recorders may return only the first available time. |
@@ -137,6 +145,27 @@ Signing out or disabling MCP stops access. The switches persist across logins, s
 | `add_bookmark` | With viewer control, save a local bookmark for a camera and time |
 
 Use camera IDs from `list_cameras` and Unix milliseconds for times. Events and recording searches cover up to 25 hours per call. Live sampling accepts intervals of 1–5 seconds, recorded sampling 1 second to 1 hour. A frame's label gives the requested time. Recorder buffering and keyframes can affect which frame arrives. Images are JPEGs up to 1280 pixels on the longest side. Sampling runs separately from playback, one tool request at a time. It can stop early if the recorder is busy. The tools do not expose credentials, filesystem paths, clip export, settings changes or recorder administration.
+
+### Check a desktop connection
+
+`initialize`, `ping` and `tools/list` work in the stdio adapter even when the viewer is closed. Each tool call opens a fresh local connection. Start with `get_status` and `list_cameras`. Pass the optional `session_id` from that list alongside the exact `camera` ID on subsequent requests. The viewer checks it before reading recorder data or changing the display. Without it, calls use the current login. A generation counter can repeat across process restarts, so compare the full session ID.
+
+The viewer stops listening when signed out or sharing is disabled. If unreachable, `get_status` returns `connected: false` and `signed_in: null` because the adapter cannot distinguish these cases from a closed viewer. A connected viewer does not guarantee recorder connectivity. Use `camera_health` for that.
+
+Tool failures include a JSON `code` and `error` in both the text response and `structuredContent`. Invalid arguments return a JSON-RPC validation error.
+
+| Code | What to check |
+| --- | --- |
+| `VIEWER_UNAVAILABLE` | Open the viewer under the same OS account, enable MCP and sign in. |
+| `VIEWER_INCOMPATIBLE` | Update the viewer and restart both it and the client adapter. |
+| `VIEWER_BUSY` | Another call is running. Retry after it completes. |
+| `SESSION_CHANGED` | Login, permissions or viewer process changed. Confirm the intended recorder before refreshing the camera list. |
+| `UNKNOWN_CAMERA` | Compare `camera` against `available_ids` for this session. IDs are case-sensitive strings. |
+| `CONTROL_DISABLED` | Viewer control requires separate permission in Settings → MCP. |
+| `VIEW_CHANGED` | The selection or playback changed during the request. Check with the user before taking over again. |
+| `FRAME_UNAVAILABLE` or `FRAME_TIMEOUT` | No usable frame arrived. Check camera health and the requested time against `recordings`. |
+| `PRESENTATION_TIMEOUT` | A frame arrived but display was unconfirmed. Restore the viewer window. |
+| `VIEWER_TIMEOUT` | No acknowledgement from the UI. The adapter cannot determine frame state. |
 
 ### Show a paused frame
 

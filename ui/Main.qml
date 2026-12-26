@@ -1165,7 +1165,7 @@ ApplicationWindow {
         const tile = tiles.itemAt(camera);
         if (!tile) {
             if (e.wait)
-                send({op: "mcpFrame", request: e.request, result: {error: "Camera unavailable"}});
+                send({op: "mcpFrame", request: e.request, result: {code: "CAMERA_UNAVAILABLE", error: "Camera unavailable"}});
             return;
         }
         const expand = e.fullscreen ?? (e.keep && solo >= 0);
@@ -1208,6 +1208,13 @@ ApplicationWindow {
         agentView = null;
     }
 
+    function frameTimeout(view) {
+        if (view.received)
+            return {code: "PRESENTATION_TIMEOUT", actual_frame_time: view.received,
+                    error: "Frame received but display was not confirmed. Restore the viewer window and retry."};
+        return {code: "FRAME_TIMEOUT", error: "No new frame arrived. Check camera health and recording coverage."};
+    }
+
     function checkAgentView(presented) {
         const view = agentView;
         if (!view)
@@ -1219,18 +1226,19 @@ ApplicationWindow {
         const tile = tiles.itemAt(view.camera);
         if (!tile?.watching || active !== view.camera || solo !== view.solo ||
                 revision !== view.revision || pausedAt !== view.held)
-            return finishAgentView({error: "Viewer selection or playback changed"});
+            return finishAgentView({code: "VIEW_CHANGED", error: "Viewer selection or playback changed"});
         if (backend.elapsed() >= view.until)
-            return finishAgentView({error: "Timed out waiting for a displayed frame"});
+            return finishAgentView(frameTimeout(view));
         // An earlier stream may still occupy the sink during the restart debounce.
         if (tile.loadingView)
             return;
         if (tile.replayBlank || tile.status)
-            return finishAgentView({error: "No frame available for this camera and time"});
+            return finishAgentView({code: "FRAME_UNAVAILABLE", error: "No frame available for this camera and time"});
         const stamp = tile.hasFrame ? backend.frameTime(tile.token) : 0;
         // Seamless resume keeps the previous picture until the new decoder delivers.
         if (stamp <= 0 || stamp === view.resumeStamp)
             return;
+        view.received = stamp;
         if (!view.token) {
             if (view.pause && !pausedAt) {
                 pause();
@@ -1240,7 +1248,7 @@ ApplicationWindow {
                 if (view.marks)
                     tile.marks = view.marks;
                 if (view.window && !stillWindow.present(tile))
-                    return finishAgentView({error: "Could not open snapshot window"});
+                    return finishAgentView({code: "SNAPSHOT_WINDOW_FAILED", error: "Could not open snapshot window"});
                 view.applied = true;
             }
             if (!view.wait)
@@ -1252,7 +1260,7 @@ ApplicationWindow {
             backend.confirmView(view.request, view.window ? stillWindow : app);
         } else if (presented) {
             if (view.token !== tile.token || view.pause !== !!pausedAt || (pausedAt && stamp !== view.frame))
-                return finishAgentView({error: "Playback changed before presentation"});
+                return finishAgentView({code: "VIEW_CHANGED", error: "Playback changed before presentation"});
             finishAgentView({displayed: true, requested_time: view.requested, actual_frame_time: view.frame,
                              paused: !!pausedAt, fullscreen: solo >= 0, zoom: tile.zoom,
                              snapshot_window: stillWindow.sourceTile === tile, annotation_count: tile.marks.length,
@@ -5251,6 +5259,15 @@ ApplicationWindow {
             quality !== app.liveQuality || audio !== app.cameraAudio || animate !== app.animations || timestamp !== app.showTimestamp || bitrate !== app.showBitrate ||
             keep !== app.keepStreams || themeChoice !== app.themeName || accentChoice !== app.accentName
 
+        property string mcpClient: "Claude Desktop"
+        function clientConfig(client, executable) {
+            if (client === "Codex")
+                return '[mcp_servers.qvrplay]\ncommand = ' + JSON.stringify(executable) + '\nargs = ["--mcp"]\n';
+            if (client === "OpenCode")
+                return JSON.stringify({mcp: {servers: {qvrplay: {type: "local", command: [executable, "--mcp"]}}}}, null, 2);
+            return JSON.stringify({mcpServers: {qvrplay: {command: executable, args: ["--mcp"]}}}, null, 2);
+        }
+
         function openDetection() {
             open();
             settingsTabs.currentIndex = 2;
@@ -5878,10 +5895,25 @@ ApplicationWindow {
                           !app.mcpEnabled ? app.t("MCP is off") : !app.connected ? app.t("MCP starts after sign-in") :
                           app.mcpControl ? app.t("MCP active · Viewer control") : app.t("MCP active · Read only")
                 }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Repeater {
+                        model: ["Claude Desktop", "OpenCode", "Codex"]
+                        Action {
+                            required property string modelData
+                            Layout.fillWidth: true
+                            text: modelData
+                            primary: settingsPopup.mcpClient === modelData
+                            Accessible.checkable: true
+                            Accessible.checked: primary
+                            onClicked: settingsPopup.mcpClient = modelData
+                        }
+                    }
+                }
                 Action {
                     Layout.fillWidth: true
                     text: app.t("Copy MCP client configuration")
-                    onClicked: backend.copyText(JSON.stringify({mcpServers: {qvrplay: {command: backend.executable(), args: ["--mcp"]}}}, null, 2))
+                    onClicked: backend.copyText(settingsPopup.clientConfig(settingsPopup.mcpClient, backend.executable()))
                 }
             }
 

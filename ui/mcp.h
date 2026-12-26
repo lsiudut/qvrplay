@@ -66,6 +66,12 @@ class McpServer : public QObject {
   std::unique_ptr<QLockFile> lock;
 #endif
 
+  static void expired(QLocalSocket *peer) {
+    // Drop the previous session's data, but tell the adapter why.
+    peer->write(R"({"code":"SESSION_CHANGED","error":"Viewer session changed. Call list_cameras again."})" "\n");
+    peer->disconnectFromServer();
+  }
+
   void accept() {
     while (auto *s = server.nextPendingConnection()) {
       s->setReadBufferSize(65537);
@@ -78,7 +84,11 @@ class McpServer : public QObject {
           return;
         timeout->stop();
         auto line = s->readLine();
-        if (epoch != generation || line.contains('\0') || line.size() > 65536) {
+        if (epoch != generation) {
+          expired(s);
+          return;
+        }
+        if (line.contains('\0') || line.size() > 65536) {
           s->abort();
           return;
         }
@@ -92,11 +102,11 @@ class McpServer : public QObject {
                   peer->write(reply + '\n');
                   peer->disconnectFromServer();
                 } else if (peer) {
-                  peer->abort();
+                  expired(peer);
                 }
               }, Qt::QueuedConnection);
             })) {
-          s->write("{\"error\":\"Viewer busy. Retry shortly.\"}\n");
+          s->write(R"({"code":"VIEWER_BUSY","error":"Viewer busy. Retry shortly."})" "\n");
           s->disconnectFromServer();
         }
       };

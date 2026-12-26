@@ -32,6 +32,13 @@ with tempfile.TemporaryDirectory() as runtime:
         assert not result.get("isError"), result
         return json.loads(result["content"][0]["text"])
 
+    def failure(name, code, **args):
+        result = call(name, **args)
+        detail = json.loads(result["content"][0]["text"])
+        assert result["isError"] and detail["code"] == code, result
+        assert result["structuredContent"] == detail
+        return detail
+
     def wait_for_access(control):
         for _ in range(150):
             result = call("list_cameras")
@@ -47,19 +54,30 @@ with tempfile.TemporaryDirectory() as runtime:
         assert rpc("initialize", dict(protocolVersion=version))["result"]["protocolVersion"] == version
         rpc("notifications/initialized", notify=True)
         assert rpc("ping")["result"] == {}
-        assert len(rpc("tools/list")["result"]["tools"]) == 9
-        assert call("list_cameras")["isError"]
+        tools = {t["name"]: t for t in rpc("tools/list")["result"]["tools"]}
+        assert "get_status" in tools and "session_id" in tools["show_camera"]["inputSchema"]["properties"]
+        offline = data("get_status")
+        assert offline["connected"] is False and offline["signed_in"] is None
+        assert offline["adapter_version"] and offline["code"] == "VIEWER_UNAVAILABLE"
+        failure("list_cameras", "VIEWER_UNAVAILABLE")
         viewer = subprocess.Popen([app, "--demo"], env=env)
         info = wait_for_access(False)
         assert len(info["cameras"]) == 4
         at = info["now"] - 60000
-        assert call("snapshot", camera="unknown")["isError"]
-        assert call("show_camera", camera="demo1")["isError"]
+        status = data("get_status")
+        assert status["viewer_pid"] == viewer.pid and status["connected"] and status["signed_in"]
+        assert status["adapter_version"] == status["viewer_version"] and status["camera_count"] == 4
+        assert info["session_id"] == status["session_id"] and not status["viewer_control"]
+        unknown = failure("snapshot", "UNKNOWN_CAMERA", camera="unknown")
+        assert unknown["camera"] == "unknown" and unknown["available_ids"] == [c["id"] for c in info["cameras"]]
+        failure("show_camera", "CONTROL_DISABLED", camera="demo1")
         assert call("add_bookmark", camera="demo1", at=at)["isError"]
         assert rpc("tools/call", dict(name="snapshot", arguments=dict(camera="demo1", path="/tmp/file")))["error"]["code"] == -32602
         assert rpc("tools/call", dict(name="watch_camera", arguments=dict(camera="demo1", count=300)))["error"]["code"] == -32602
-        wait_for_access(True)
-        assert "entries" in data("list_events")
+        current = wait_for_access(True)
+        assert data("get_status")["session_generation"] != status["session_generation"]
+        failure("show_camera", "SESSION_CHANGED", camera="demo1", session_id=info["session_id"])
+        assert "entries" in data("list_events", session_id=current["session_id"])
         assert "states" in data("camera_health")
         assert data("recordings", camera="demo1", start=at, end=at+3000)["id"] == "demo1"
         for name, args, expected in [("snapshot", {}, 1), ("watch_camera", dict(at=at, count=2), 2),
@@ -74,10 +92,11 @@ with tempfile.TemporaryDirectory() as runtime:
         assert data("list_bookmarks") == [dict(id="demo1", stamp=at)]
         for invalid in [dict(paused=1), dict(wait_for_frame="yes"), dict(zoom=9), dict(center_x=-0.1), dict(center_y="0"), dict(at=at, keep_time=True)]:
             assert rpc("tools/call", dict(name="show_camera", arguments=dict(camera="demo1", **invalid)))["error"]["code"] == -32602
-        live = data("show_camera", camera="demo2", paused=True, wait_for_frame=True)
+        live = data("show_camera", session_id=current["session_id"], camera="demo2", paused=True, wait_for_frame=True)
         assert live["paused"] and live["requested_time"] is None and live["actual_frame_time"] > at, live
         # The demo viewer simulates a user taking over before the new decoder opens.
         interrupted = call("show_camera", camera="demo3", at=at, paused=True, wait_for_frame=True)
+        assert interrupted["structuredContent"]["code"] == "VIEW_CHANGED"
         assert interrupted["isError"] and "changed" in interrupted["content"][0]["text"], interrupted
         assert data("show_camera", camera="demo0", at=at-5000)["queued"]
         drawings = [dict(type="box", x1=.1, y1=.2, x2=.45, y2=.65),
