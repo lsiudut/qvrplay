@@ -83,7 +83,8 @@ fn execute(epoch: u64, params: &Value) -> Result<Value> {
                 );
                 if name == "show_camera" {
                     emit(
-                        json!({"type":"mcpShow","epoch":epoch,"id":id,"stamp":at.unwrap_or(0),"fullscreen":args["fullscreen"]==true}),
+                        json!({"type":"mcpShow","epoch":epoch,"id":id,"stamp":at.unwrap_or(0),"fullscreen":args["fullscreen"],
+                            "keep":args["keep_time"]==true,"zoom":args["zoom"],"x":args["center_x"],"y":args["center_y"]}),
                     );
                     Some(json!({"queued":true}))
                 } else {

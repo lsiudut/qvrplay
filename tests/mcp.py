@@ -72,7 +72,10 @@ with tempfile.TemporaryDirectory() as runtime:
             assert all(img.startswith(b"\xff\xd8") and img.endswith(b"\xff\xd9") for img in images)
         assert data("add_bookmark", camera="demo1", at=at)["saved"]
         assert data("list_bookmarks") == [dict(id="demo1", stamp=at)]
-        assert data("show_camera", camera="demo1", at=at)["queued"]
+        for invalid in [dict(zoom=9), dict(center_x=-0.1), dict(center_y="0"), dict(at=at, keep_time=True)]:
+            assert rpc("tools/call", dict(name="show_camera", arguments=dict(camera="demo1", **invalid)))["error"]["code"] == -32602
+        assert data("show_camera", camera="demo1", at=at, fullscreen=True)["queued"]
+        assert data("show_camera", camera="demo1", keep_time=True, zoom=3.5, center_x=0.7, center_y=0.4)["queued"]
         assert viewer.wait(timeout=10) == 0
         assert call("list_cameras")["isError"]
         print("Desktop MCP demo passed")

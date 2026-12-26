@@ -14,7 +14,10 @@
                 gridSettings.control = stage === 29;
                 gridSettings.apply();
             }
-            if (app.active === 1 && app.start > 0 && app.bookmarks.length === 1) {
+            if (app.active === 1 && app.start > 0 && app.bookmarks.length === 1 &&
+                solo === 1 && tiles.itemAt(1).zoom === 3.5 &&
+                Math.abs(tiles.itemAt(1).focusPoint.x - 0.7) < 0.001 &&
+                Math.abs(tiles.itemAt(1).focusPoint.y - 0.4) < 0.001) {
                 disconnectButton.clicked();
                 Qt.exit(0);
             }

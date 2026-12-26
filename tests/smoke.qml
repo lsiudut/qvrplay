@@ -506,6 +506,8 @@
             }
             if (stage === 4) {
                 check(!keepStreams && solo === 0 && !tiles.itemAt(1).watching && tiles.itemAt(0).mode.startsWith("Main"), "Full screen");
+                check(footer.visible && track.enabled && timelineOrder.length === 1 && timelineOrder[0] === 0 &&
+                      track.camera.id === cameras[0].id && footer.x === 0, "Fullscreen timeline follows the expanded camera");
                 // Give the compositor time to confirm each window state. On
                 // Wayland the requested state can change after the next frame.
                 interval = 400;
@@ -531,6 +533,12 @@
                     check(r.saveToFile(dir + "/overview.png"), "Overview screenshot");
                     pointerEvents.mouseWheel(tile, tile.width / 2, tile.height / 2, Qt.NoButton, Qt.NoModifier, 0, -1800, 1);
                     check(!loader.item && tile.zoom === 1 && tile.centerX === 0.5, "Zoom out to fit");
+                    const before = bar.span;
+                    pointerEvents.mouseWheel(track, track.width / 2, 35, Qt.NoButton, Qt.NoModifier, 0, 120, 1);
+                    check(bar.span < before && liveEdges.count === 1, "Zoom single-camera timeline");
+                    const left = bar.viewStart;
+                    pointerEvents.mouseWheel(track, track.width / 2, 35, Qt.NoButton, Qt.ShiftModifier, 0, 120, 1);
+                    check(bar.viewStart < left, "Pan fullscreen timeline");
                     fullscreen(0);
                 });
             }

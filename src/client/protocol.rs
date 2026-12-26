@@ -91,8 +91,14 @@ pub fn tools() -> Value {
         ),
         tool(
             "show_camera",
-            "Add and select a camera in the desktop grid. Seek all visible cameras to at or switch to live if omitted. Requires viewer control permission.",
-            json!({"camera":camera,"at":stamp,"fullscreen":{"type":"boolean"}}),
+            "Add and select a camera in the desktop grid. Seek the grid to at, or go live unless keep_time is true. Use keep_time for zoom and pan during playback. Requires viewer control permission.",
+            json!({"camera":camera,"at":stamp,
+                "keep_time":{"type":"boolean","description":"Keep current playback and fullscreen state unless overridden. Cannot combine with at."},
+                "fullscreen":{"type":"boolean"},
+                "zoom":{"type":"number","minimum":1,"maximum":8,"description":"Absolute magnification. Use 1 to fit."},
+                "center_x":{"type":"number","minimum":0,"maximum":1,"description":"Horizontal focus in the original image, left to right."},
+                "center_y":{"type":"number","minimum":0,"maximum":1,"description":"Vertical focus in the original image, top to bottom."}
+            }),
             &["camera"],
             false
         )
@@ -119,6 +125,9 @@ pub fn validate<'a>(list: &Value, params: &'a Value) -> Result<(&'a str, Value)>
         let valid = match field["type"].as_str() {
             Some("string") => value.as_str().is_some_and(|s| !s.is_empty()),
             Some("boolean") => value.is_boolean(),
+            Some("number") => value.as_f64().is_some_and(|n| {
+                n >= field["minimum"].as_f64().unwrap() && n <= field["maximum"].as_f64().unwrap()
+            }),
             Some("integer") => value.as_i64().is_some_and(|n| {
                 n >= field["minimum"].as_i64().unwrap_or(0)
                     && n <= field["maximum"].as_i64().unwrap_or_else(now)
@@ -133,6 +142,10 @@ pub fn validate<'a>(list: &Value, params: &'a Value) -> Result<(&'a str, Value)>
             "Invalid tool argument"
         );
     }
+    ensure!(
+        args["keep_time"] != true || args.get("at").is_none(),
+        "Choose at or keep_time"
+    );
     Ok((name, args))
 }
 

@@ -29,7 +29,7 @@
     "Local MCP access": "Lokalny dostęp MCP",
     "While signed in, apps running as you can read cameras, events, bookmarks and live or recorded images. An AI client may send them to its provider.": "Po zalogowaniu aplikacje na Twoim koncie mogą pobierać listę kamer, zdarzenia, zakładki i obrazy na żywo lub z nagrań. Klient AI może przesłać te dane dostawcy usługi.",
     "Allow viewer control": "Zezwól na sterowanie odtwarzaczem",
-    "Agents can also show cameras, seek the grid and add local bookmarks.": "Agenci mogą też wyświetlać kamery, przewijać nagrania w siatce i dodawać lokalne zakładki.",
+    "Agents can also select cameras, seek, zoom, pan and add local bookmarks.": "Agenci mogą też wybierać kamery, przewijać, powiększać i przesuwać obraz oraz dodawać lokalne zakładki.",
     "MCP could not start. Check for another viewer.": "Nie udało się uruchomić MCP. Sprawdź, czy działa druga kopia programu.",
     "MCP is off": "MCP wyłączone",
     "MCP starts after sign-in": "MCP uruchomi się po zalogowaniu",

@@ -133,7 +133,7 @@ Signing out or disabling MCP stops access. The switches persist across logins, s
 | `snapshot` | A live JPEG, or a recording image if `at` is supplied |
 | `watch_camera` | 2–6 sampled JPEGs, live or starting at `at`. The default is three frames two seconds apart. |
 | `list_bookmarks` | Local bookmarks visible to this recorder login |
-| `show_camera` | With viewer control, select a camera, optionally expand it, and seek the entire grid to `at` or switch to live |
+| `show_camera` | With viewer control, select a camera, set `fullscreen`, and seek the grid to `at` or switch to live. Pass `keep_time: true` without `at` to preserve playback. Set `zoom` (1–8) and `center_x` / `center_y` (0–1 from the top left) to focus on a detail |
 | `add_bookmark` | With viewer control, save a local bookmark for a camera and time |
 
 Use camera IDs from `list_cameras` and Unix milliseconds for times. Events and recording searches cover up to 25 hours per call. Live sampling accepts intervals of 1–5 seconds, recorded sampling 1 second to 1 hour. A frame's label gives the requested time. Recorder buffering and keyframes can affect which frame arrives. Images are JPEGs up to 1280 pixels on the longest side. Sampling runs separately from playback, one tool request at a time. It can stop early if the recorder is busy. The tools do not expose credentials, filesystem paths, clip export, settings changes or recorder administration.
@@ -186,7 +186,7 @@ The desktop header shows idle CPU and available system RAM. Click **Available** 
 On Linux, the GPU meter shows idle capacity on the first active DRM card reporting `gpu_busy_percent`. In **QVR Play** mode it estimates usage of the app’s busiest GPU engine from driver timing counters. A dash means timing data is unavailable. The two readings measure different things and may not add up to 100%.
 
 - Click cameras or drag them into the grid. Drag a tile to swap positions. Click a tile to make it the active export camera. The highlighted border identifies it.
-- Double-click a tile or use F11 to enter single-camera full screen. Escape restores the grid. Scroll over video to zoom up to 8× and drag to pan. Zoom out to rearrange.
+- Double-click a tile or use F11 to enter single-camera full screen. The timeline, calendar and bookmark list focus on that camera. Scroll over the timeline to zoom and Shift+scroll or swipe horizontally to pan. A seek keeps the grid synchronized when Escape restores it. Scroll over video to zoom up to 8× and drag to pan. Zoom out to rearrange.
 - When you zoom in on a fullscreen camera, a miniature in the lower right shows the entire frame. Drag the highlighted rectangle to pan or click elsewhere in the miniature to jump there. Scroll back to 1× to hide the miniature. It uses the same video frames as the main view during live viewing and replay.
 - A live tile smaller than 850 × 600 physical pixels requests stream 1. Larger or magnified tiles request stream 0. If the substream fails, the client tries the main stream. The tile shows which decoder produced its frames.
 - Click the timeline to seek all visible cameras to a common wall-clock time. When a recording ends or skips over a gap, its tile goes black to avoid showing an outdated frame. **J** jumps back ten seconds, including from live video. **L** jumps ahead ten seconds and returns to live at the current time. Live returns to today. Dates use the desktop's local timezone and actual midnight boundaries.

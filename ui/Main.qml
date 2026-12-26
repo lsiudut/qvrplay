@@ -498,12 +498,14 @@ ApplicationWindow {
     }).sort((a, b) => {
         return b.start - a.start;
     })
-    readonly property var gridIds: order.map(i => cameras[i].id).sort()
+    readonly property var timelineOrder: solo >= 0 ? [solo] : order
+    readonly property var gridIds: timelineOrder.map(i => cameras[i].id).sort()
     readonly property string gridKey: gridIds.join(",")
     property var checkedDays: []
     readonly property var found: checkedDays.filter(e => !!e.id)
     readonly property var currentCoverage: checkedDays.find(e => e.day === day)
     readonly property var timelineRows: entries.concat(currentCoverage?.ranges || [])
+    readonly property var visibleRows: solo < 0 ? timelineRows : timelineRows.filter(r => r.id === cameras[solo]?.id)
     property bool timelineOnly: false
     property bool timelineUnavailable: false
     property double retryTimelineAt: 0
@@ -1322,7 +1324,7 @@ ApplicationWindow {
 
     Timer {
         interval: 180
-        running: connected && (drawer === "Alerts" || track.settled) && solo < 0
+        running: connected && ((drawer === "Alerts" && solo < 0) || track.settled)
         repeat: true
         onTriggered: loadVisiblePreview()
     }
@@ -1374,14 +1376,27 @@ ApplicationWindow {
                     const camera = cameras.findIndex(c => c.id === e.id);
                     if (camera < 0)
                         break;
-                    if (solo >= 0 && (solo !== camera || !e.fullscreen))
+                    const expand = e.fullscreen ?? (e.keep && solo >= 0);
+                    if (solo >= 0 && !expand)
                         fullscreen(solo);
                     select(camera);
-                    day = midnight(e.stamp || Date.now(), 0);
-                    seek(e.stamp);
-                    bar.resetView();
-                    if (e.fullscreen && solo < 0)
+                    if (!e.keep) {
+                        day = midnight(e.stamp || Date.now(), 0);
+                        seek(e.stamp);
+                        bar.resetView();
+                    }
+                    if (expand && solo < 0)
                         fullscreen(camera);
+                    else if (expand && solo !== camera) {
+                        wall.expandingIndex = camera;
+                        solo = camera;
+                    }
+                    const tile = tiles.itemAt(camera);
+                    if (tile) {
+                        tile.zoom = e.zoom ?? tile.zoom;
+                        // Apply before the first frame. The tile clamps the crop once its size is known.
+                        tile.focusPoint = Qt.point(e.x ?? tile.focusPoint.x, e.y ?? tile.focusPoint.y);
+                    }
                 }
                 break;
             case "resources":
@@ -2912,7 +2927,7 @@ ApplicationWindow {
                     x: (1 - expanded) * (slot % wall.cols) * wall.cw - expanded * wall.x + 3
                     y: (1 - expanded) * Math.floor(slot / wall.cols) * wall.ch - expanded * wall.y + 3
                     width: (1 - expanded) * wall.cw + expanded * scene.width - 6
-                    height: (1 - expanded) * wall.ch + expanded * scene.height - 6
+                    height: (1 - expanded) * wall.ch + expanded * (scene.height - footer.height) - 6
                     z: expanded
                     visible: watching && (!backgroundFeed || wall.expansion < 1)
                     enabled: !backgroundFeed
@@ -3389,36 +3404,6 @@ ApplicationWindow {
         }
 
         Rectangle {
-            visible: connected && solo >= 0 && wall.expansion === 1
-            z: 2
-            anchors.bottom: parent.bottom
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.bottomMargin: 20
-            radius: 9
-            color: light ? "#efffffff" : "#cc101721"
-            width: fullReview.width + (app.start ? 252 : 16)
-            height: 50
-            ReviewControls {
-                id: fullReview
-                anchors.centerIn: parent
-            }
-            Txt {
-                visible: !!app.start
-                anchors.centerIn: parent
-                anchors.horizontalCenterOffset: -(fullReview.width / 2 + 63)
-                font.family: "monospace"
-                text: pausedAt ? Qt.formatDateTime(new Date(pausedAt), "HH:mm:ss.zzz") : time(position)
-            }
-            Action {
-                visible: !!app.start
-                anchors.centerIn: parent
-                anchors.horizontalCenterOffset: fullReview.width / 2 + 63
-                text: app.t("●  Live")
-                onClicked: app.seek(0)
-            }
-        }
-
-        Rectangle {
             id: returnPanel
             visible: connected && !!app.returnPoint
             z: 3
@@ -3428,7 +3413,7 @@ ApplicationWindow {
             color: app.panel
             border.color: app.line
             x: (solo >= 0 ? scene.width / 2 : wall.x + wall.width / 2) - width / 2
-            y: (solo >= 0 ? scene.height - 84 : wall.y + wall.height - 12) - height
+            y: (solo >= 0 ? footer.y - 12 : wall.y + wall.height - 12) - height
             Row {
                 id: returnRow
                 anchors.centerIn: parent
@@ -3827,9 +3812,9 @@ ApplicationWindow {
         Rectangle {
             id: footer
 
-            enabled: solo < 0
-            visible: connected && cameras.length > 0 && wall.expansion < 1
-            anchors.left: rail.right
+            visible: connected && cameras.length > 0
+            anchors.left: parent.left
+            anchors.leftMargin: rail.width * (1 - wall.expansion)
             anchors.right: parent.right
             anchors.bottom: parent.bottom
             height: cameras.length ? 172 : 0
@@ -3930,22 +3915,22 @@ ApplicationWindow {
                         }
                     }
                     if (currentCoverage?.id && !currentCoverage.ranges) {
-                        let row = order.findIndex(i => cameras[i].id === currentCoverage.id);
+                        let row = timelineOrder.findIndex(i => cameras[i].id === currentCoverage.id);
                         if (row >= 0) {
                             c.fillStyle = recording;
-                            c.fillRect(xAt(currentCoverage.stamp), 32 + row * 36 / order.length, 3, 36 / order.length);
+                            c.fillRect(xAt(currentCoverage.stamp), 32 + row * 36 / timelineOrder.length, 3, 36 / timelineOrder.length);
                         }
                     }
                     for (let event of [false, true]) {
-                        for (let e of timelineRows) {
-                            let slot = order.findIndex((i) => {
+                        for (let e of visibleRows) {
+                            let slot = timelineOrder.findIndex((i) => {
                                 return cameras[i].id === e.id;
                             });
                             if (slot < 0 || !!e.event !== event || e.end < viewStart || e.start > viewStart + span)
                                 continue;
 
-                            c.fillStyle = event ? alarm : order[slot] === active ? recording : otherRecording;
-                            c.fillRect(xAt(e.start), 32 + slot * 36 / order.length, Math.max(3, xAt(e.end) - xAt(e.start)), Math.max(1, 36 / order.length - 1));
+                            c.fillStyle = event ? alarm : timelineOrder[slot] === active ? recording : otherRecording;
+                            c.fillRect(xAt(e.start), 32 + slot * 36 / timelineOrder.length, Math.max(3, xAt(e.end) - xAt(e.start)), Math.max(1, 36 / timelineOrder.length - 1));
                         }
                     }
                     if (markOut > markIn) {
@@ -3963,7 +3948,7 @@ ApplicationWindow {
                 Connections {
                     function onLightChanged() { bar.requestPaint() }
                     function onAccentChanged() { bar.requestPaint() }
-                    function onOrderChanged() {
+                    function onTimelineOrderChanged() {
                         bar.requestPaint();
                     }
 
@@ -3984,7 +3969,7 @@ ApplicationWindow {
 
                 Repeater {
                     id: liveEdges
-                    model: app.order
+                    model: app.timelineOrder
                     delegate: Rectangle {
                         required property int index
                         required property int modelData
@@ -3994,8 +3979,8 @@ ApplicationWindow {
                                  !!feed?.watching && feed.hasFrame && !!feed.mode && !feed.status
                         x: Math.max(0, bar.xAt(edge))
                         width: Math.max(0, Math.min(bar.width, bar.xAt(now)) - x)
-                        y: 32 + index * 36 / order.length
-                        height: Math.max(1, 36 / order.length - 1)
+                        y: 32 + index * 36 / timelineOrder.length
+                        height: Math.max(1, 36 / timelineOrder.length - 1)
                         color: modelData === active ? recording : otherRecording
                         opacity: 0.55
                     }
@@ -4119,6 +4104,13 @@ ApplicationWindow {
                     }
                     onWheel: (w) => {
                         deferPreview();
+                        const horizontal = Math.abs(w.angleDelta.x) > Math.abs(w.angleDelta.y);
+                        if (horizontal || (w.modifiers & Qt.ShiftModifier)) {
+                            const delta = horizontal ? w.angleDelta.x : w.angleDelta.y;
+                            bar.viewStart = Math.max(day, Math.min(nextDay - bar.span, bar.viewStart - delta * bar.span / 1200));
+                            bar.requestPaint();
+                            return;
+                        }
                         let t = bar.at(w.x);
                         bar.span = Math.max(30000, Math.min(nextDay - day, bar.span * Math.pow(1.4, -w.angleDelta.y / 120)));
                         bar.viewStart = Math.max(day, Math.min(nextDay - bar.span, t - bar.span * w.x / width));
@@ -4152,7 +4144,7 @@ ApplicationWindow {
                 Caption {
                     text: app.t("●  Recording")
                     color: accentInk
-                    visible: !!currentCoverage?.id || timelineRows.some((e) => {
+                    visible: !!currentCoverage?.id || visibleRows.some((e) => {
                         return !e.event;
                     })
                 }
@@ -4160,14 +4152,14 @@ ApplicationWindow {
                 Caption {
                     text: app.t("●  Event")
                     color: alarm
-                    visible: timelineRows.some((e) => {
+                    visible: visibleRows.some((e) => {
                         return e.event;
                     })
                 }
 
                 Caption {
                     text: app.t("No interval index")
-                    visible: !timelineRows.length && !currentCoverage?.id
+                    visible: !visibleRows.length && !currentCoverage?.id
                 }
 
                 Item {
@@ -4192,7 +4184,7 @@ ApplicationWindow {
                         x: parent.width - width
                         y: -height - 6
                         width: 340
-                        height: Math.min(360, 80 + Math.max(1, app.bookmarks.length) * 55)
+                        height: Math.min(360, 80 + Math.max(1, bookmarkList.count) * 55)
                         margins: 10
                         padding: 14
                         focus: true
@@ -4209,7 +4201,7 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
                                 clip: true
-                                model: app.bookmarks
+                                model: solo < 0 ? app.bookmarks : app.bookmarks.filter(b => b.id === track.camera?.id)
                                 ScrollBar.vertical: ScrollBar {}
                                 delegate: RowLayout {
                                     required property var modelData
@@ -4255,6 +4247,7 @@ ApplicationWindow {
 
         Rectangle {
             id: peek
+            z: 3
 
             readonly property bool gap: track.settled && !!track.camera && recordingGap(track.camera.id, track.stamp)
             readonly property var photo: track.camera && track.stamp ? thumbnails[track.camera.id + "@" + track.stamp] : undefined
@@ -5541,7 +5534,7 @@ ApplicationWindow {
                 Caption {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
-                    text: app.t("Agents can also show cameras, seek the grid and add local bookmarks.")
+                    text: app.t("Agents can also select cameras, seek, zoom, pan and add local bookmarks.")
                 }
                 Item { Layout.fillHeight: true }
                 Caption {
