@@ -3,6 +3,8 @@ package io.github.lsiudut.qvrplay
 import android.content.Context
 import androidx.core.content.edit
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -16,11 +18,16 @@ internal enum class LiveQuality {
     fun unavailable(streams: Int) = this == Sub && streams == 1
 }
 
+internal enum class TimelineSide { Left, Right }
+
 internal class PlaybackOptions(context: Context) {
     private val prefs = context.getSharedPreferences("playback", Context.MODE_PRIVATE)
     var quality by mutableStateOf(LiveQuality.entries.firstOrNull {
         it.name == prefs.getString("live_quality", null)
     } ?: LiveQuality.Auto)
+    var timelineSide by mutableStateOf(TimelineSide.entries.firstOrNull {
+        it.name == prefs.getString("timeline_side", null)
+    } ?: TimelineSide.Right)
     var audio by mutableStateOf(prefs.getBoolean("audio", false))
     var timestamp by mutableStateOf(prefs.getBoolean("timestamp", true))
     var bitrate by mutableStateOf(prefs.getBoolean("bitrate", false))
@@ -28,6 +35,7 @@ internal class PlaybackOptions(context: Context) {
     fun save() {
         prefs.edit {
             putString("live_quality", quality.name)
+            putString("timeline_side", timelineSide.name)
             putBoolean("audio", audio)
             putBoolean("timestamp", timestamp)
             putBoolean("bitrate", bitrate)
@@ -48,16 +56,14 @@ internal fun PlaybackSettings() {
         onDismissRequest = { open = false },
         title = { Text("Playback settings") },
         text = {
-            Column {
-                Text("Live stream", style = MaterialTheme.typography.labelLarge)
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    LiveQuality.entries.forEachIndexed { index, quality ->
-                        SegmentedButton(
-                            selected = options.quality == quality,
-                            onClick = { options.quality = quality; options.save() },
-                            shape = SegmentedButtonDefaults.itemShape(index, LiveQuality.entries.size)
-                        ) { Text(quality.name) }
-                    }
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                PlaybackChoice("Live stream", LiveQuality.entries, options.quality) {
+                    options.quality = it
+                    options.save()
+                }
+                PlaybackChoice("Fullscreen timeline", TimelineSide.entries, options.timelineSide) {
+                    options.timelineSide = it
+                    options.save()
                 }
                 PlaybackToggle("Camera audio", options.audio) { options.audio = it; options.save() }
                 PlaybackToggle("Show time", options.timestamp) { options.timestamp = it; options.save() }
@@ -66,6 +72,20 @@ internal fun PlaybackSettings() {
         },
         confirmButton = { TextButton(onClick = { open = false }) { Text("Done") } }
     )
+}
+
+@Composable
+private fun <T : Enum<T>> PlaybackChoice(label: String, choices: List<T>, selected: T, change: (T) -> Unit) {
+    Text(label, style = MaterialTheme.typography.labelLarge)
+    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+        choices.forEachIndexed { index, choice ->
+            SegmentedButton(
+                selected = choice == selected,
+                onClick = { change(choice) },
+                shape = SegmentedButtonDefaults.itemShape(index, choices.size)
+            ) { Text(choice.name) }
+        }
+    }
 }
 
 @Composable

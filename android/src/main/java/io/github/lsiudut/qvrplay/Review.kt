@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
@@ -19,6 +20,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.style.TextOverflow
 import java.util.concurrent.atomic.AtomicLong
@@ -253,8 +255,12 @@ internal fun Feed(session: Long, cameras: List<JSONObject>, index: Int, foregrou
             PlaybackSettings()
             NotificationBell()
         }
-        BoxWithConstraints((if (full) Modifier.weight(1f) else Modifier.fillMaxHeight(.32f))
-            .fillMaxWidth().background(Color.Black).clipToBounds(),contentAlignment = Alignment.Center) {
+        VideoArea(
+            modifier = if (full) Modifier.weight(1f) else Modifier.fillMaxHeight(.32f),
+            side = if (full) options.timelineSide else null,
+            aspect = aspect,
+            timeline = { side, width -> Timeline(timeline, stamp, ranges, alarms, ::seek, side, width) }
+        ) {
             val width = min(maxWidth.value,maxHeight.value * aspect).dp
             val height = width / aspect
             AndroidView(modifier = Modifier.size(width,height).graphicsLayer {
@@ -384,4 +390,33 @@ internal fun Feed(session: Long, cameras: List<JSONObject>, index: Int, foregrou
         }
     }
     if (calendar) TimeDialog(stamp,month,{ month = it },days,{ calendar = false },::seek)
+}
+
+// Keep the TextureView in the same composition slot when switching layouts.
+// Fine search can expand over the picture without resizing the decoder surface.
+@Composable
+private fun VideoArea(
+    modifier: Modifier,
+    side: TimelineSide?,
+    aspect: Float,
+    timeline: @Composable (TimelineSide, Dp) -> Unit,
+    video: @Composable BoxWithConstraintsScope.() -> Unit
+) {
+    BoxWithConstraints(modifier.fillMaxWidth().background(Color.Black)) {
+        val timelineWidth = fullscreenTimelineWidth(maxWidth, maxHeight, aspect)
+        val left = side == TimelineSide.Left
+        BoxWithConstraints(
+            Modifier.fillMaxSize().absolutePadding(
+                left = if (left) timelineWidth else 0.dp,
+                right = if (side == TimelineSide.Right) timelineWidth else 0.dp
+            ).clipToBounds(),
+            contentAlignment = Alignment.Center,
+            content = video
+        )
+        if (side != null) {
+            Box(Modifier.align(if (left) AbsoluteAlignment.CenterLeft else AbsoluteAlignment.CenterRight)) {
+                timeline(side, timelineWidth)
+            }
+        }
+    }
 }

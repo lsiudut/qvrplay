@@ -17,6 +17,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.AbsoluteAlignment
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -129,7 +136,7 @@ fun TimeDialog(stamp: Long, month: YearMonth, browse: (YearMonth) -> Unit,
     },dismissButton = { TextButton(onClick = close) { Text("Cancel") } })
 }
 
-// Owned by Feed so removing the timeline in fullscreen only discards transient gestures.
+// Feed owns one window across rotations and both timeline layouts.
 internal class TimelineWindow(val day: LocalDate) {
     val begin = day.millis()
     val end = day.plusDays(1).millis()
@@ -138,7 +145,7 @@ internal class TimelineWindow(val day: LocalDate) {
     var center by mutableLongStateOf((begin + end) / 2)
     val left get() = (center - span/2).coerceIn(begin, end - span)
 
-    // Gestures use fractions of the current width. The window itself stays in milliseconds.
+    // Gestures use fractions of the current axis length. The window itself stays in milliseconds.
     fun transform(focus: Float, pan: Float, zoom: Float) {
         val next = (span / zoom).toLong().coerceIn(60000, end - begin)
         center = (left + ((span - next) * focus - pan * span).toLong())
@@ -147,8 +154,42 @@ internal class TimelineWindow(val day: LocalDate) {
     }
 }
 
+// Keep clock text upright. Only the time axis and the cross axis swap.
+internal enum class TimelineAxis {
+    Horizontal, Vertical;
+
+    fun along(point: Offset) = if (this == Vertical) point.y else point.x
+    fun length(size: IntSize) = if (this == Vertical) size.height else size.width
+    fun fraction(point: Offset, size: IntSize) = along(point) / length(size)
+    fun timestamp(point: Offset, size: IntSize, origin: Long, span: Long) =
+        origin + (along(point).toDouble() / length(size) * span).toLong()
+    fun point(time: Float, cross: Float) = if (this == Vertical) Offset(cross, time) else Offset(time, cross)
+    fun extent(time: Float, cross: Float) = if (this == Vertical) Size(cross, time) else Size(time, cross)
+}
+
+private val clockWidth = 60.dp
+private val preferredTrackWidth = 72.dp
+
+// Use the total spare width, since the fitted picture can shift away from the rail.
+internal fun fullscreenTimelineWidth(width: Dp, height: Dp, aspect: Float): Dp =
+    (width - height * aspect).coerceIn(36.dp, clockWidth + preferredTrackWidth)
+
+// Only the clock labels turn sideways in tight layouts. Keep time increasing downward.
+private fun Modifier.sideways() = layout { measurable, constraints ->
+    val clocks = measurable.measure(Constraints.fixed(constraints.maxHeight, constraints.maxWidth))
+    layout(clocks.height, clocks.width) {
+        clocks.placeWithLayer((clocks.height - clocks.width) / 2, (clocks.width - clocks.height) / 2) {
+            rotationZ = 90f
+        }
+    }
+}
+
 @Composable
-internal fun Timeline(window: TimelineWindow, stamp: Long, ranges: List<JSONObject>, events: List<JSONObject>, seek: (Long) -> Unit) {
+internal fun Timeline(window: TimelineWindow, stamp: Long, ranges: List<JSONObject>,
+                      events: List<JSONObject>, seek: (Long) -> Unit, side: TimelineSide? = null,
+                      timelineWidth: Dp = 0.dp) {
+    val vertical = side != null
+    val axis = if (vertical) TimelineAxis.Vertical else TimelineAxis.Horizontal
     val day = window.day
     val begin = window.begin
     val end = window.end
@@ -157,100 +198,130 @@ internal fun Timeline(window: TimelineWindow, stamp: Long, ranges: List<JSONObje
     val latestStamp by rememberUpdatedState(stamp)
     val haptic = LocalHapticFeedback.current
     var preview by remember(day) { mutableStateOf<Long?>(null) }
-    val height by animateDpAsState(if (preview == null) 48.dp else 72.dp, tween(150), label = "Timeline height")
+    val expansion by animateDpAsState(if (preview == null) 0.dp else 24.dp, tween(150), label = "Fine search")
     val visibleSpan = if (preview == null) window.span else 60_000L
     val visibleLeft = preview?.let { it - visibleSpan / 2 } ?: left
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-        Box(Modifier.fillMaxWidth()) {
-            for (i in 0..2) {
-                val tick = visibleLeft + visibleSpan*i/2
-                if (preview != null && tick !in begin until end) continue
-                val selected = preview != null && i == 1
-                val alignment = when (i) {
-                    0 -> Alignment.CenterStart
-                    1 -> Alignment.Center
-                    else -> Alignment.CenterEnd
+    val gestures = Modifier
+        .pointerInput(window, axis) {
+            awaitEachGesture {
+                val down = awaitFirstDown()
+                val length = axis.length(size).toFloat()
+                val origin = window.left
+                val span = window.span
+                val limit = min(System.currentTimeMillis(), end - 1).coerceAtLeast(begin)
+                fun at(point: Offset) = axis.timestamp(point, size, origin, span).coerceIn(begin, limit)
+                // Until timeout, leave movement and multi-touch to the normal pan/pinch detector.
+                val finished = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                    while (true) {
+                        val change = awaitPointerEvent().changes.singleOrNull() ?: break
+                        if (change.isConsumed || (change.position - down.position).getDistance() > viewConfiguration.touchSlop) break
+                        if (!change.pressed) {
+                            change.consume()
+                            latestSeek(at(change.position))
+                            break
+                        }
+                    }
+                    true
                 }
-                Text(time(tick), Modifier.align(alignment),
-                    color = if (selected) Mint else Muted,
-                    style = if (selected) MaterialTheme.typography.titleMedium else MaterialTheme.typography.labelSmall)
+                if (finished != null) return@awaitEachGesture
+
+                val playhead = (latestStamp - origin).toFloat() / span * length
+                val start = if (playhead in 0f..length && abs(playhead - axis.along(down.position)) <= 8.dp.toPx())
+                    latestStamp else at(down.position)
+                val scrub = FineScrub(start, begin, limit)
+                preview = scrub.stamp
+                try {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    while (true) {
+                        // Claim the drag before the transform detector sees it.
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.singleOrNull()
+                        if (change == null || change.isConsumed || change.id != down.id) {
+                            event.changes.forEach { it.consume() }
+                            break
+                        }
+                        change.consume()
+                        val delta = axis.along(change.position - change.previousPosition) / density
+                        scrub.move(delta, change.uptimeMillis - change.previousUptimeMillis)
+                        preview = scrub.stamp
+                        if (!change.pressed) {
+                            if (scrub.stamp !in origin..(origin + span)) window.center = scrub.stamp
+                            latestSeek(scrub.stamp)
+                            break
+                        }
+                    }
+                } finally {
+                    preview = null
+                }
             }
         }
-        Canvas(Modifier.fillMaxWidth().height(height).background(Panel)
-            .pointerInput(day) {
-                awaitEachGesture {
-                    val down = awaitFirstDown()
-                    val origin = window.left
-                    val span = window.span
-                    val limit = min(System.currentTimeMillis(), end - 1).coerceAtLeast(begin)
-                    fun at(x: Float) = (origin + (x.toDouble() / size.width * span).toLong()).coerceIn(begin, limit)
-                    // Until timeout, leave movement and multi-touch to the normal pan/pinch detector.
-                    val finished = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                        while (true) {
-                            val change = awaitPointerEvent().changes.singleOrNull() ?: break
-                            if (change.isConsumed || (change.position - down.position).getDistance() > viewConfiguration.touchSlop) break
-                            if (!change.pressed) {
-                                change.consume()
-                                latestSeek(at(change.position.x))
-                                break
-                            }
-                        }
-                        true
-                    }
-                    if (finished != null) return@awaitEachGesture
-
-                    val playheadX = (latestStamp - origin).toFloat() / span * size.width
-                    val start = if (playheadX in 0f..size.width.toFloat() && abs(playheadX - down.position.x) <= 8.dp.toPx())
-                        latestStamp else at(down.position.x)
-                    val scrub = FineScrub(start, begin, limit)
-                    preview = scrub.stamp
-                    try {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        while (true) {
-                            // Claim the drag before the transform detector sees it.
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                            val change = event.changes.singleOrNull()
-                            if (change == null || change.isConsumed || change.id != down.id) {
-                                event.changes.forEach { it.consume() }
-                                break
-                            }
-                            change.consume()
-                            val dx = (change.position.x - change.previousPosition.x) / density
-                            scrub.move(dx, change.uptimeMillis - change.previousUptimeMillis)
-                            preview = scrub.stamp
-                            if (!change.pressed) {
-                                if (scrub.stamp !in origin..(origin + span)) window.center = scrub.stamp
-                                latestSeek(scrub.stamp)
-                                break
-                            }
-                        }
-                    } finally {
-                        preview = null
-                    }
-                }
+        .pointerInput(window, axis) {
+            detectTransformGestures { focus, pan, zoom, _ ->
+                window.transform(axis.fraction(focus, size), axis.fraction(pan, size), zoom)
             }
-            .pointerInput(day) { detectTransformGestures { focus, pan, zoom, _ ->
-                window.transform(focus.x / size.width, pan.x / size.width, zoom)
-            } }) {
-            fun x(t: Long) = (t-visibleLeft).toFloat() / visibleSpan * size.width
+        }
+
+    @Composable
+    fun BoxScope.Labels(stacked: Boolean = false) {
+        for (i in 0..2) {
+            val tick = visibleLeft + visibleSpan*i/2
+            if (preview != null && tick !in begin until end) continue
+            val selected = preview != null && i == 1
+            val alignment = when (i) {
+                0 -> if (stacked) Alignment.TopCenter else AbsoluteAlignment.CenterLeft
+                1 -> Alignment.Center
+                else -> if (stacked) Alignment.BottomCenter else AbsoluteAlignment.CenterRight
+            }
+            Text(time(tick), Modifier.align(alignment), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = if (selected) Mint else Muted,
+                style = if (selected && !vertical) MaterialTheme.typography.titleMedium
+                        else MaterialTheme.typography.labelSmall)
+        }
+    }
+
+    @Composable
+    fun Track(modifier: Modifier) {
+        Canvas(modifier.clipToBounds().background(Panel)) {
+            val length = if (vertical) size.height else size.width
+            val depth = if (vertical) size.width else size.height
+            fun position(t: Long) = (t-visibleLeft).toFloat() / visibleSpan * length
             val divisions = if (preview == null) 24 else 60
             for (i in 0..divisions) {
-                val tick = size.width*i/divisions
+                val tick = length*i/divisions
                 val major = preview != null && i % 5 == 0
                 drawLine(Muted.copy(alpha = if (major) .55f else .22f),
-                    Offset(tick, if (preview != null && !major) size.height*.75f else 0f), Offset(tick,size.height))
+                    axis.point(tick, if (preview != null && !major) depth*.75f else 0f), axis.point(tick, depth))
             }
             val items = ranges + events
             for (alarm in listOf(false,true)) for (r in items) {
                 if (r.optBoolean("event") != alarm) continue
-                val a = x(r.getLong("start")).coerceAtLeast(0f)
-                val b = x(r.optLong("end", r.getLong("start")+1000)).coerceAtMost(size.width)
+                val a = position(r.getLong("start")).coerceAtLeast(0f)
+                val b = position(r.optLong("end", r.getLong("start")+1000)).coerceAtMost(length)
                 if (b < a) continue
-                drawRect(if (alarm) Alarm else Mint.copy(alpha=.55f), Offset(a, size.height*.25f),
-                    Size(max(3f,b-a),size.height*.5f))
+                drawRect(if (alarm) Alarm else Mint.copy(alpha=.55f), axis.point(a, depth*.25f),
+                    axis.extent(max(3f,b-a), depth*.5f))
             }
-            val cursor = x(preview ?: stamp)
-            drawLine(Color.White, Offset(cursor,0f), Offset(cursor,size.height), 2.dp.toPx())
+            val cursor = position(preview ?: stamp)
+            drawLine(Color.White, axis.point(cursor, 0f), axis.point(cursor, depth), 2.dp.toPx())
+        }
+    }
+
+    if (vertical) {
+        // Both the clock labels and the track accept touches, including two-finger zoom.
+        Box(Modifier.fillMaxHeight().width(timelineWidth + expansion).background(Color.Black).then(gestures)) {
+            val onLeft = side == TimelineSide.Left
+            val compact = timelineWidth < clockWidth + 48.dp
+            val labelsWidth = if (compact) 20.dp else clockWidth
+            Box(Modifier.fillMaxHeight().width(labelsWidth)
+                .align(if (onLeft) AbsoluteAlignment.CenterRight else AbsoluteAlignment.CenterLeft)
+                .then(if (compact) Modifier.sideways() else Modifier)) { Labels(stacked = !compact) }
+            Track(Modifier.fillMaxHeight().width(timelineWidth - labelsWidth + expansion)
+                .align(if (onLeft) AbsoluteAlignment.CenterLeft else AbsoluteAlignment.CenterRight))
+        }
+    } else {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+            Box(Modifier.fillMaxWidth()) { Labels() }
+            Track(Modifier.fillMaxWidth().height(48.dp + expansion).then(gestures))
         }
     }
 }
