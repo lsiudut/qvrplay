@@ -143,6 +143,7 @@ internal class TimelineWindow(val day: LocalDate) {
     var span by mutableLongStateOf(end - begin)
         private set
     var center by mutableLongStateOf((begin + end) / 2)
+    val fineSpan get() = span / 2
     val left get() = (center - span/2).coerceIn(begin, end - span)
 
     // Gestures use fractions of the current axis length. The window itself stays in milliseconds.
@@ -199,7 +200,7 @@ internal fun Timeline(window: TimelineWindow, stamp: Long, ranges: List<JSONObje
     val haptic = LocalHapticFeedback.current
     var preview by remember(day) { mutableStateOf<Long?>(null) }
     val expansion by animateDpAsState(if (preview == null) 0.dp else 24.dp, tween(150), label = "Fine search")
-    val visibleSpan = if (preview == null) window.span else 60_000L
+    val visibleSpan = if (preview == null) window.span else window.fineSpan
     val visibleLeft = preview?.let { it - visibleSpan / 2 } ?: left
     val gestures = Modifier
         .pointerInput(window, axis) {

@@ -76,7 +76,7 @@ Install the signed ARM64 APK from [Releases](https://github.com/lsiudut/qvrplay/
 
 Tap the camera name to open the picker, or swipe left or right with one finger on unzoomed video to switch directly.
 
-**Find the exact second.** Hold the timeline until the phone vibrates and the scale expands to one minute. Swipe quickly to cover minutes, then slow down for one-second adjustments. Release to play. The timeline keeps its zoom and position when you return from fullscreen.
+**Find the exact second.** Hold the timeline until the phone vibrates and the timeline zooms in 2× from your current scale. Swipe quickly to cover minutes, then slow down for one-second adjustments. Release to play and restore the previous scale. The timeline keeps its zoom and position when you return from fullscreen.
 
 <p align="center">
   <img src="docs/android-review.png" width="34%" alt="Android playback with the full-day timeline, Snap and Copy controls, and motion thumbnails">
