@@ -56,6 +56,18 @@ with tempfile.TemporaryDirectory() as runtime:
         assert rpc("ping")["result"] == {}
         tools = {t["name"]: t for t in rpc("tools/list")["result"]["tools"]}
         assert "get_status" in tools and "session_id" in tools["show_camera"]["inputSchema"]["properties"]
+        assert "snapshot_crop" in tools and "frame_id" in tools["snapshot_crop"]["inputSchema"]["properties"]
+        resources = {r["name"]:r["uri"] for r in rpc("resources/list")["result"]["resources"]}
+        prompts = {p["name"] for p in rpc("prompts/list")["result"]["prompts"]}
+        for skill, guide_tool in [("reading-car-plates","get_plate_reading_guide"),
+                                  ("image-manipulation","get_image_manipulation_guide")]:
+            assert guide_tool in tools and skill in prompts
+            guide = Path("skills", skill, "SKILL.md").read_text()
+            assert call(guide_tool)["content"][0]["text"] == guide
+            assert resources[skill] == f"qvrplay://skills/{skill}/SKILL.md"
+            assert rpc("resources/read", {"uri":resources[skill]})["result"]["contents"][0]["text"] == guide
+            message = rpc("prompts/get", {"name":skill})["result"]["messages"][0]
+            assert message["role"] == "user" and message["content"]["text"].startswith(guide)
         offline = data("get_status")
         assert offline["connected"] is False and offline["signed_in"] is None
         assert offline["adapter_version"] and offline["code"] == "VIEWER_UNAVAILABLE"
@@ -91,6 +103,75 @@ with tempfile.TemporaryDirectory() as runtime:
                       for item in result["content"] if item["type"] == "image"]
             assert len(images) == expected
             assert all(img.startswith(b"\xff\xd8") and img.endswith(b"\xff\xd9") for img in images)
+        # A crop may reuse the last live snapshot without fetching another frame.
+        overview = data("snapshot", camera="cam2")
+        assert (overview["source_width"], overview["source_height"]) == (480, 270)
+        box = dict(padding=0, x=11, y=13, width=201, height=119, frame_id=overview["frame_id"])
+        for bad in [dict(at=at), dict(padding=-1), dict(padding=1.1), dict(count=2),
+                    dict(selection="sharpest", time_window_ms=5001), dict(selection="sharpest", width=2),
+                    dict(enhancement={"perspective":[{"x":0,"y":0}]*3}),
+                    dict(enhancement={"rotation_degrees":361}), dict(enhancement={"aspect_ratio":3}),
+                    dict(enhancement={"slope":0.2,"rotation_degrees":-10}),
+                    dict(enhancement={"upscale":7}), dict(enhancement={"slope":1.1}),
+                    dict(enhancement={"stack_frames":5}), dict(enhancement={"invalid":True}),
+                    dict(enhancement="yes"), dict(enhancement={"auto_contrast":"yes"}),
+                    dict(selection="sharpest", count=2, enhancement={"stack_frames":2}),
+                    dict(selection="sharpest", count=4), dict(selection="bogus"), dict(x=-1), dict(y=0.25), dict(width=0), dict(width=4096, height=2160)]:
+            request = dict(name="snapshot_crop", arguments=dict(camera="cam2", **(box | bad)))
+            assert rpc("tools/call", request)["error"]["code"] == -32602
+        assert call("snapshot_crop", camera="cam3", **box)["isError"]
+        assert call("snapshot_crop", camera="cam2", **(box | dict(x=400)))["isError"]
+        cropped = call("snapshot_crop", camera="Workshop", **box)
+        assert cropped["structuredContent"]["frame_id"] == overview["frame_id"]
+        image = cropped["content"][1]
+        assert image["mimeType"] == "image/png"
+        png = base64.b64decode(image["data"], validate=True)
+        assert png[:8] == b"\x89PNG\r\n\x1a\n"
+        assert int.from_bytes(png[16:20], "big") == 201 and int.from_bytes(png[20:24], "big") == 119
+        assert call("snapshot_crop", camera="cam2", **box)["content"][1] == image
+        edge = data("snapshot_crop", camera="cam2", at=at, padding=0, x=479, y=269, width=1, height=1)
+        assert edge["width"] == edge["height"] == 1 and not edge["live"]
+        assert call("snapshot_crop", camera="cam2", **box)["isError"]
+        sharp = call("snapshot_crop", camera="cam2", frame_id=edge["frame_id"],
+                     x=10, y=50, width=200, height=100, selection="sharpest", count=3)
+        assert not sharp.get("isError"), sharp
+        ranked = sharp["structuredContent"]["results"]
+        assert len(ranked) == 3 and len(sharp["content"]) == 6
+        for i, item in enumerate(ranked):
+            assert item["rank"] == i + 1 and item["frames_analyzed"] == 10
+            assert (item["x"], item["y"], item["width"], item["height"]) == (0, 30, 250, 140)
+            assert item["actual_frame_time"] == at + item["offset_ms"]
+            assert -500 <= item["offset_ms"] < 500
+            assert all(abs(item["offset_ms"]-other["offset_ms"]) >= 300 and
+                       item["sharpness_score"] <= other["sharpness_score"] for other in ranked[:i])
+        assert ranked[0]["sharpness_score"] > 0
+        assert "frame_id" not in ranked[1]
+        again = call("snapshot_crop", camera="cam2", frame_id=ranked[0]["frame_id"],
+                     x=10, y=50, width=200, height=100)
+        assert again["content"][1] == sharp["content"][1]
+        corners = [dict(x=x, y=y) for x,y in [(20,20),(180,20),(200,60),(0,60)]]
+        for transform, size in [(dict(rotation_degrees=-90), (140,250)),
+                                (dict(perspective=corners, upscale=2), (400,90))]:
+            pair = call("snapshot_crop", camera="cam2", frame_id=ranked[0]["frame_id"],
+                        x=10, y=50, width=200, height=100, enhancement=transform)
+            assert pair["content"][1] == again["content"][1]
+            info = pair["structuredContent"]["enhancement"]
+            assert (info["width"], info["height"]) == size
+            png = base64.b64decode(pair["content"][2]["data"])
+            assert (int.from_bytes(png[16:20], "big"), int.from_bytes(png[20:24], "big")) == size
+        options = dict(grayscale=True, auto_contrast=True, upscale=4, slope=-0.08)
+        pair = call("snapshot_crop", camera="cam2", frame_id=ranked[0]["frame_id"],
+                    x=10, y=50, width=200, height=100, enhancement=options)
+        assert pair["content"][1] == again["content"][1]
+        enlarged = base64.b64decode(pair["content"][2]["data"])
+        assert int.from_bytes(enlarged[16:20], "big") == 1000 and int.from_bytes(enlarged[20:24], "big") == 560
+        stack = call("snapshot_crop", camera="cam2", at=at, selection="sharpest",
+                     x=12, y=50, width=100, height=50, enhancement=dict(**options, stack_frames=7))
+        assert not stack.get("isError"), stack
+        assert stack["structuredContent"]["enhancement"]["frames_used"] >= 1
+        assert len(stack["content"]) == 3
+        assert call("snapshot_crop", camera="cam2", frame_id=stack["structuredContent"]["frame_id"],
+                    x=12, y=50, width=100, height=50)["content"][1] == stack["content"][1]
         assert data("add_bookmark", camera="Workshop", at=at)["saved"]
         assert data("list_bookmarks", camera="cam2") == [dict(id="demo1", stamp=at)]
         for invalid in [dict(paused=1), dict(wait_for_frame="yes"), dict(zoom=9), dict(center_x=-0.1), dict(center_y="0"), dict(at=at, keep_time=True)]:

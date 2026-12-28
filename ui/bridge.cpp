@@ -1,6 +1,5 @@
 #include <QApplication>
 #include "mcp.h"
-#include <QBuffer>
 #include <QAudioSink>
 #include <QElapsedTimer>
 #include <atomic>
@@ -74,17 +73,21 @@ void publishPreview(int token, QImage image) {
 }
 
 // Only the serialized agent worker uses this reserved preview slot.
-extern "C" void take_mcp_image(void *out, void (*copy)(void *, const char *)) {
+struct ImageSink {
+  void *out;
+  bool (*copy)(void *, const uint8_t *, int, int, int);
+};
+extern "C" void take_mcp_image(ImageSink *sink) {
   auto &m = mailbox();
   QImage image;
   {
     QMutexLocker lock(&m.lock);
     image = m.previews.take(INT_MIN);
   }
-  QBuffer buffer;
-  buffer.open(QIODevice::WriteOnly);
-  if (!image.isNull() && image.save(&buffer, "JPEG", 86))
-    copy(out, buffer.data().toBase64().constData());
+  image.convertTo(QImage::Format_RGB888);
+  if (!image.isNull())
+    sink->copy(sink->out, image.constBits(), image.width(), image.height(),
+               int(image.bytesPerLine()));
 }
 
 class Previews final : public QQuickImageProvider {

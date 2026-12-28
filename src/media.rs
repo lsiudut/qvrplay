@@ -15,6 +15,7 @@ use std::{
 };
 
 unsafe extern "C" {
+    fn preview_scan(d: *mut c_void, data: *const u8, n: i32, pts: i64, scan: *mut c_void) -> bool;
     fn listening(id: i32) -> bool;
     fn enqueue_audio(id: i32, stamp: i64, rate: u32, samples: *const i16, count: i32);
     fn create_decoder(id: i32, accelerate: bool, clock: *mut c_void) -> *mut c_void;
@@ -37,6 +38,11 @@ fn play_audio(id: i32, audio: crate::qvr::Audio) {
         )
     }
 }
+pub fn scan(job: &mut qvrplay_client::pictures::scan::Job<'_>) -> Result<()> {
+    let decoder = Decoder(unsafe { create_preview(-2, crate::settings::hardware_enabled(), 0) });
+    job.run(|bytes, n, stamp, scan| unsafe { preview_scan(decoder.0, bytes, n, stamp, scan) })
+}
+
 struct Decoder(*mut c_void);
 impl Drop for Decoder {
     fn drop(&mut self) {
@@ -575,15 +581,15 @@ fn live_keyframe(q: &Qvr, id: &str, cancel: &Cancel, slot: i32) -> Result<()> {
 
 // A single MCP call runs at a time. This negative token never enters the
 // viewer's generation space. Take the image immediately after publishing it.
-pub fn agent_frame(q: &Qvr, id: &str, at: Option<i64>, cancel: &Cancel) -> Result<String> {
-    use std::ffi::{CStr, c_char};
+pub fn agent_frame(
+    q: &Qvr,
+    id: &str,
+    at: Option<i64>,
+    cancel: &Cancel,
+) -> Result<qvrplay_client::pictures::Picture> {
+    use qvrplay_client::pictures::Sink;
     unsafe extern "C" {
-        fn take_mcp_image(out: *mut c_void, copy: extern "C" fn(*mut c_void, *const c_char));
-    }
-    // Qt calls this synchronously while its temporary base64 string is alive.
-    extern "C" fn copy(out: *mut c_void, data: *const c_char) {
-        let encoded = unsafe { CStr::from_ptr(data) };
-        unsafe { *out.cast::<Vec<u8>>() = encoded.to_bytes().to_vec() };
+        fn take_mcp_image(out: *mut Sink<'_>);
     }
     const SLOT: i32 = i32::MIN;
     if let Some(t) = at {
@@ -622,8 +628,7 @@ pub fn agent_frame(q: &Qvr, id: &str, at: Option<i64>, cancel: &Cancel) -> Resul
             "No live frame"
         );
     }
-    let mut encoded = Vec::<u8>::new();
-    unsafe { take_mcp_image((&raw mut encoded).cast(), copy) };
-    ensure!(!encoded.is_empty(), "JPEG encoding failed");
-    Ok(String::from_utf8(encoded)?)
+    let mut image = None;
+    unsafe { take_mcp_image(&mut Sink::new(&mut image)) };
+    image.context("No decoded image")
 }

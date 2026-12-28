@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['tools/version.py', 'ci/version.sh', 'src/**', 'ui/**', 'assets/**', 'tests/**', 'Cargo.*', 'build.rs', 'ci/appimage/**', '.github/workflows/linux.yml']
+    paths: ['tools/version.py', 'ci/version.sh', 'src/**', 'skills/**', 'ui/**', 'assets/**', 'tests/**', 'Cargo.*', 'build.rs', 'ci/appimage/**', '.github/workflows/linux.yml']
   pull_request:
-    paths: ['tools/version.py', 'ci/version.sh', 'src/**', 'ui/**', 'assets/**', 'tests/**', 'Cargo.*', 'build.rs', 'ci/appimage/**', '.github/workflows/linux.yml']
+    paths: ['tools/version.py', 'ci/version.sh', 'src/**', 'skills/**', 'ui/**', 'assets/**', 'tests/**', 'Cargo.*', 'build.rs', 'ci/appimage/**', '.github/workflows/linux.yml']
 
 permissions:
   contents: read

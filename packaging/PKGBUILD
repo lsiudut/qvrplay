@@ -21,7 +21,7 @@ options=('!lto' '!debug')
 prepare() {
     cd "$srcdir"
     git -C "$_repo" archive --prefix=qvrplay/ HEAD -- \
-        Cargo.toml Cargo.lock build.rs LICENSE assets src ui docs tests \
+        Cargo.toml Cargo.lock build.rs LICENSE assets skills src ui docs tests \
         ci/appimage/{notices.py,qvrplay.desktop,qvrplay.svg} | bsdtar -xf -
     cd qvrplay
     cargo fetch --locked --target "$CARCH-unknown-linux-gnu"

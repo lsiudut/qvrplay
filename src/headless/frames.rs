@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail, ensure};
-use base64::{Engine, engine::general_purpose::STANDARD};
+use qvrplay_client::pictures::{Picture, Sink};
 use qvrplay_client::protocol::Cancel;
 use qvrplay_core::{PacketReader, Qvr};
 use std::{
@@ -9,6 +9,7 @@ use std::{
 };
 
 unsafe extern "C" {
+    fn agent_scan(d: *mut c_void, data: *const u8, n: i32, pts: i64, scan: *mut c_void) -> bool;
     fn agent_decoder(kind: i32) -> *mut c_void;
     fn agent_free(decoder: *mut c_void);
     fn agent_packet(
@@ -17,10 +18,14 @@ unsafe extern "C" {
         len: i32,
         stamp: i64,
         at: i64,
-        out: *mut u8,
-        cap: i32,
+        out: *mut Sink<'_>,
     ) -> i32;
-    fn agent_segment(data: *const u8, len: i32, out: *mut u8, cap: i32) -> i32;
+    fn agent_segment(data: *const u8, len: i32, out: *mut Sink<'_>) -> i32;
+}
+
+pub fn scan(job: &mut qvrplay_client::pictures::scan::Job<'_>) -> Result<()> {
+    let decoder = Decoder::new(job.hevc() as i32)?;
+    job.run(|bytes, n, stamp, scan| unsafe { agent_scan(decoder.0, bytes, n, stamp, scan) })
 }
 
 struct Decoder(*mut c_void);
@@ -35,13 +40,8 @@ impl Decoder {
         ensure!(!d.0.is_null(), "Decoder unavailable");
         Ok(d)
     }
-    fn push(
-        &mut self,
-        bytes: &[u8],
-        stamp: i64,
-        at: i64,
-        out: &mut [u8],
-    ) -> Result<Option<String>> {
+    fn push(&mut self, bytes: &[u8], stamp: i64, at: i64) -> Result<Option<Picture>> {
+        let mut out = None;
         let n = unsafe {
             agent_packet(
                 self.0,
@@ -49,28 +49,27 @@ impl Decoder {
                 bytes.len().try_into()?,
                 stamp,
                 at,
-                out.as_mut_ptr(),
-                out.len().try_into()?,
+                &mut Sink::new(&mut out),
             )
         };
         ensure!(n >= 0, "Decode error");
-        Ok((n > 0).then(|| STANDARD.encode(&out[..n as usize])))
+        Ok(out)
     }
-    fn finish(&mut self, at: i64, out: &mut [u8]) -> Result<String> {
-        self.push(&[], 0, at, out)?.context("No image")
+    fn finish(&mut self, at: i64) -> Result<Picture> {
+        self.push(&[], 0, at)?.context("No image")
     }
 }
 
-fn one(kind: i32, bytes: &[u8], out: &mut [u8]) -> Result<String> {
+fn one(kind: i32, bytes: &[u8]) -> Result<Picture> {
     ensure!(!bytes.is_empty(), "Missing frame");
     let mut d = Decoder::new(kind)?;
-    match d.push(bytes, 0, 0, out)? {
-        Some(jpeg) => Ok(jpeg),
-        None => d.finish(0, out),
+    match d.push(bytes, 0, 0)? {
+        Some(image) => Ok(image),
+        None => d.finish(0),
     }
 }
 
-fn live(q: &Qvr, id: &str, cancel: &Cancel, out: &mut [u8]) -> Result<String> {
+fn live(q: &Qvr, id: &str, cancel: &Cancel) -> Result<Picture> {
     let mut reader = q.direct(id, 0, cancel)?;
     let mut packets = PacketReader::new("Live");
     let start = Instant::now();
@@ -82,18 +81,17 @@ fn live(q: &Qvr, id: &str, cancel: &Cancel, out: &mut [u8]) -> Result<String> {
         if let Some(frame) = packets.read(&mut reader)?
             && qvrplay_client::random_access(&frame)
         {
-            return one(frame.hevc as i32, &frame.bytes, out);
+            return one(frame.hevc as i32, &frame.bytes);
         }
     }
     bail!("No keyframe")
 }
 
-pub fn frame(q: &Qvr, id: &str, at: Option<i64>, cancel: &Cancel) -> Result<String> {
-    let mut out = vec![0; 4 << 20];
+pub fn frame(q: &Qvr, id: &str, at: Option<i64>, cancel: &Cancel) -> Result<Picture> {
     if let Ok(bytes) = q.snapshot(id, at, cancel)
-        && let Ok(jpg) = one(2, &bytes, &mut out)
+        && let Ok(image) = one(2, &bytes)
     {
-        return Ok(jpg);
+        return Ok(image);
     }
     ensure!(q.preview_delay().is_zero(), "Busy");
     if let Some(at) = at {
@@ -112,46 +110,43 @@ pub fn frame(q: &Qvr, id: &str, at: Option<i64>, cancel: &Cancel) -> Result<Stri
             if decoder.is_none() {
                 decoder = Some(Decoder::new(frame.hevc as i32)?);
             }
-            if let Some(jpeg) =
-                decoder
-                    .as_mut()
-                    .unwrap()
-                    .push(&frame.bytes, frame.stamp, at, &mut out)?
+            if let Some(image) = decoder
+                .as_mut()
+                .unwrap()
+                .push(&frame.bytes, frame.stamp, at)?
             {
-                return Ok(jpeg);
+                return Ok(image);
             }
         }
-        return decoder.context("No recording")?.finish(at, &mut out);
+        return decoder.context("No recording")?.finish(at);
     }
-    if let Ok(jpeg) = live(q, id, cancel, &mut out) {
-        return Ok(jpeg);
+    if let Ok(image) = live(q, id, cancel) {
+        return Ok(image);
     }
     ensure!(q.preview_delay().is_zero(), "Busy");
     let mut url = q.live(id, 0, cancel)?;
     let (_, part) = q.playlist(&mut url, cancel)?.pop().context("No segment")?;
     let data = q.segment(part, cancel)?;
+    let mut out = None;
     let n = unsafe {
         agent_segment(
             data.as_ptr(),
             data.len().try_into()?,
-            out.as_mut_ptr(),
-            out.len().try_into()?,
+            &mut Sink::new(&mut out),
         )
     };
     ensure!(n > 0, "No live frame");
-    Ok(STANDARD.encode(&out[..n as usize]))
+    out.context("Missing image")
 }
 
 #[test]
-fn h264_and_hevc_decode_to_jpeg() {
+fn h264_and_hevc_decode_to_image() {
     for (kind, bytes) in [
         (0, &include_bytes!("../../assets/demo.h264")[..]),
         (1, &include_bytes!("../../tests/sample.hevc")[..]),
     ] {
-        let mut out = vec![0; 4 << 20];
-        let jpeg = one(kind, bytes, &mut out).unwrap();
-        let data = STANDARD.decode(&jpeg).unwrap();
-        assert!(data.starts_with(&[255, 216]) && data.ends_with(&[255, 217]));
-        assert!(one(2, &data, &mut out).is_ok());
+        let picture = one(kind, bytes).unwrap();
+        let (w, h) = picture.dimensions();
+        assert!(w > 0 && h > 0);
     }
 }

@@ -402,7 +402,7 @@ Run without arguments to open the login window.
 
   --demo         Explore the viewer with offline sample cameras
   --debug        Append diagnostics to qvrplay.log in the current directory
-  --mcp          Connect an MCP client over stdio to a running viewer
+  --mcp          Bridge MCP stdio to the viewer or qvrplay-mcp --listen
                  Enable MCP in the viewer settings first
   --events       Run the HTTPS receiver for QVR event action URLs
                  Set QVRPLAY_BIND, QVRPLAY_CERT, QVRPLAY_KEY,

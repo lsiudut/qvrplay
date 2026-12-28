@@ -1,5 +1,6 @@
 //! Desktop and standalone client code. No dependency on a window system.
 pub mod cameras;
+pub mod pictures;
 pub mod protocol;
 pub mod sessions;
 mod vault;

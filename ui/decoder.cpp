@@ -9,6 +9,7 @@ extern "C" {
 #include <libavutil/hwcontext.h>
 #include <libavutil/pixdesc.h>
 #include <libswscale/swscale.h>
+#include "../src/client/scan.h"
 }
 #include "video_buffer.h"
 #include <QQuickWindow>
@@ -86,8 +87,8 @@ extern "C" bool sample_rgb(void *opaque, uint8_t *rgb, int width, int height,
 static QSize previewBounds(int token, QSize source) {
   if (token != INT_MIN)
     return source.scaled(256, 144, Qt::KeepAspectRatio);
-  return source.width() <= 1280 && source.height() <= 1280
-             ? source : source.scaled(1280, 1280, Qt::KeepAspectRatio);
+  // MCP crops need original pixels. Only the overview is resized in Rust.
+  return source;
 }
 extern "C" bool jpeg_preview(int token, const uint8_t *bytes, int n) {
   QBuffer input;
@@ -423,6 +424,11 @@ extern "C" Decoder *create_preview(int token, bool accelerate, int64_t at) {
   auto d = new Decoder(token, accelerate, nullptr);
   d->previewAt = at;
   return d;
+}
+extern "C" bool preview_scan(Decoder *d, const uint8_t *bytes, int n,
+                             int64_t pts, Scan *scan) {
+  return d->open(scan->hevc ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264, nullptr) &&
+         scan_packet(d->ctx, bytes, n, pts, scan);
 }
 extern "C" bool finish_preview(Decoder *d) {
   if (!d->ctx || !d->send(nullptr) || d->preview.isNull())

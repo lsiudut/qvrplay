@@ -36,10 +36,19 @@ Press **S** to save a PNG or **Ctrl+click** the camera icon to copy the frame. B
 
 > Show me the van at the loading bay. Pause when it arrives, zoom in and draw a box around it.
 
-An AI client using the Model Context Protocol (MCP) can search events, check camera health and sample live or recorded images. **Allow viewer control** also lets it select cameras, seek, pause, zoom, bookmark and [mark a frame](docs/guide.md#show-a-paused-frame). The agent can wait for the viewer to confirm the displayed frame’s timestamp.
+An AI client using the Model Context Protocol (MCP) can search events, check camera health and sample live or recorded images. For small details, an agent can [crop a frame at native resolution or find the sharpest view of a detail](docs/guide.md#inspect-details-at-native-resolution) with `snapshot_crop`. **Allow viewer control** also lets it select cameras, seek, pause, zoom, bookmark and [mark a frame](docs/guide.md#show-a-paused-frame). The agent can wait for the viewer to confirm the displayed frame’s timestamp.
 
 - **[Desktop](docs/guide.md#local-mcp-access)** — Enable **Settings → MCP → Local MCP access** and copy the client configuration. Access and viewer control are both off by default. Your client may send images and event details to its AI provider.
-- **[Headless Linux](docs/headless.md)** — Build the read-only server with `cargo build --release --locked -p qvrplay-mcp`. It can connect to several recorders at once, reuse named sessions and reconnect on demand. No desktop or Qt installation is required.
+- **[Headless Linux](docs/headless.md)** — Build the read-only server with `cargo build --release --locked -p qvrplay-mcp`. Run `qvrplay-mcp --listen Office` with a saved session and connect agents through `qvrplay --mcp` or `qvrplay-mcp --mcp`. The listener can share multiple recorders and reconnect on demand. No desktop or Qt installation is required.
+
+Both MCP servers include two [skills](skills/). Select a prompt or ask your agent to call the corresponding read-only tool.
+
+| Prompt | Tool | When to use it |
+|---|---|---|
+| [`image-manipulation`](skills/image-manipulation/SKILL.md) | `get_image_manipulation_guide` | Inspect small details, compare frames and straighten tilted signs or labels |
+| [`reading-car-plates`](skills/reading-car-plates/SKILL.md) | `get_plate_reading_guide` | Review vehicle visits and verify ambiguous characters using the image guide |
+
+Each skill is also available as Markdown at `qvrplay://skills/<name>/SKILL.md`. Reading either guide does not access a camera.
 
 ### Connect a desktop agent
 

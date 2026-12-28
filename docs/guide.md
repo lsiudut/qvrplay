@@ -138,7 +138,8 @@ Signing out or disabling MCP stops access. The switches persist across logins, s
 | `camera_health` | Current connection states and recent reconnects when the recorder allows them |
 | `list_events` | A page of surveillance events, optionally filtered by camera or motion. Defaults to the past hour. Follow `next` as `offset` while `more` is true, even for an empty filtered page. |
 | `recordings` | Recording and alarm intervals for one camera. Older recorders may return only the first available time. |
-| `snapshot` | A live JPEG, or a recording image if `at` is supplied |
+| `snapshot` | A live or recorded JPEG overview, original and returned dimensions, and a short-lived `frame_id` |
+| `snapshot_crop` | Native-resolution PNG crops with optional sharpest-frame selection. Use `frame_id` to inspect the exact snapshot, `at` for a recording, or neither for fresh live video. |
 | `watch_camera` | 2–6 sampled JPEGs, live or starting at `at`. The default is three frames two seconds apart. |
 | `list_bookmarks` | Local bookmarks visible to this recorder login |
 | `show_camera` | With viewer control, select a camera, set `fullscreen`, and seek the grid to `at` or switch to live. Pass `keep_time: true` without `at` to preserve playback. Set `zoom` (1–8) and `center_x` / `center_y` (0–1 from the top left) to focus on a detail |
@@ -146,7 +147,77 @@ Signing out or disabling MCP stops access. The switches persist across logins, s
 
 Call `list_cameras` once per viewer session. Reuse each camera’s short `alias` in the `camera` field, for example `{"camera":"cam2"}`. Every camera tool also accepts the full recorder ID or an exact, unique name. Matching is case-sensitive and full IDs take priority. Always read aliases from the list because numbering can skip values to avoid collisions. After a login change or viewer restart, fetch the new list before reusing an alias.
 
-Use Unix milliseconds for times. Events and recording searches cover up to 25 hours per call. Live sampling accepts intervals of 1–5 seconds, recorded sampling 1 second to 1 hour. A frame's label gives the requested time. Recorder buffering and keyframes can affect which frame arrives. Images are JPEGs up to 1280 pixels on the longest side. Sampling runs separately from playback, one tool request at a time. It can stop early if the recorder is busy. The tools do not expose credentials, filesystem paths, clip export, settings changes or recorder administration.
+Use Unix milliseconds for times. Events and recording searches cover up to 25 hours per call. Live sampling accepts intervals of 1–5 seconds, recorded sampling 1 second to 1 hour. A frame's label gives the requested time. Recorder buffering and keyframes can affect which frame arrives. The JPEGs from `snapshot` and `watch_camera` measure up to 1280 pixels on the longest side. Sampling runs separately from playback, one tool request at a time. It can stop early if the recorder is busy. The tools do not expose credentials, filesystem paths, clip export, settings changes or recorder administration.
+
+### Inspect details at native resolution
+
+Vision models often reduce large images. For small text or distant objects, start with `snapshot` and use `snapshot_crop` to inspect a small region of the original frame. This works on both desktop and headless servers, without changing the viewer.
+
+For example, if the overview is 1280 × 720 and the source is 3840 × 2160, multiply each overview coordinate and dimension by three. More generally, use `source_width / width` horizontally and `source_height / height` vertically. Use integer source pixels measured from the top left. The following example returns exactly 200 × 200 pixels. Replace the camera and frame ID with the values from your calls.
+
+```json
+{"camera":"cam2","frame_id":"mLZ4Jp8w","x":300,"y":500,"width":200,"height":200,"padding":0}
+```
+
+By default, `padding` is `0.2`. A 200 × 200 box gets 40 extra pixels on each side so a slightly misplaced box still captures nearby details. Set it between 0 and 1. The original rectangle must fit inside the source. The server clips the extra margin at the edges and reports the resulting `x`, `y`, `width` and `height`. All returned images together can cover up to 3,145,728 pixels. The PNGs preserve native pixels.
+
+**Finding a sharper frame** works best with a tight box around the detail you want to read. For example, request up to three views of a sign during one second of recorded video.
+
+```json
+{
+  "camera": "cam2", "frame_id": "mLZ4Jp8w",
+  "x": 1200, "y": 600, "width": 400, "height": 200,
+  "selection": "sharpest", "time_window_ms": 1000,
+  "count": 3, "minimum_spacing_ms": 300
+}
+```
+
+Use either `at` in Unix milliseconds or a cached `frame_id`. The search centers on the requested time, stops at the present and needs recorded video. A recent live snapshot may take time to reach the archive. A recorder may provide smaller snapshots than its recording. If dimensions differ, use `at` and recording coordinates.
+
+The server scores every available decoded frame inside the window using edge strength in the original box (minimum 3 × 3). The extra padding only affects the returned image. The box stays fixed, so a textured background can win if the subject moves away. Scores are useful for comparing frames in the same search.
+
+- `time_window_ms` defaults to 1000 and accepts 1–5000.
+- `count` defaults to 1 and accepts 1–3. Strongest matches come first, with ties favoring the center. Each PNG follows its metadata, including `actual_frame_time` in Unix milliseconds, `offset_ms`, `frames_analyzed` and `sharpness_score`.
+- `minimum_spacing_ms` defaults to 300 (1 when stacking) and accepts 1–5000. Fewer matches can come back when frames are too close together.
+
+The server keeps one original frame per recorder session for up to 120 seconds. A successful search caches the winner. Use its `frame_id` with the default `selection` of `exact` for more crops without contacting the recorder. A new snapshot, fresh crop or search replaces it, even for another camera. If the ID expires or the session changes, request a new snapshot. `watch_camera` leaves the cached frame intact.
+
+**Inspecting small text.** Add `enhancement` to a crop request to get a second PNG after the untouched original for each result. This example averages nearby frames of a stationary detail and enlarges the result fourfold.
+
+```json
+{
+  "camera": "cam2", "at": 1767261600000,
+  "x": 980, "y": 510, "width": 80, "height": 24,
+  "selection": "sharpest", "time_window_ms": 2000, "count": 1,
+  "enhancement": {
+    "stack_frames": 5, "grayscale": true, "auto_contrast": true, "upscale": 4
+  }
+}
+```
+
+- `stack_frames` accepts 1–7 and defaults to 1. Above 1, use `sharpest` with `count: 1`. The server aligns candidate crops to the winner within four pixels and rejects poor matches. Check `enhancement.frames_used` and `source_times_ms` to see which frames contributed. For moving subjects, use separate crops and reposition the box as the subject moves.
+- `grayscale` and `auto_contrast` default to false. Contrast stretches the central 98% of luminance values and can amplify noise. `upscale` accepts integer factors from 1 to 6. Compare uncertain strokes with independent original frames. Enlargement cannot restore missing detail.
+- To level tilted text, set `slope` between −1 and 1 (default 0). A baseline that rises eight pixels over 80 pixels from left to right has slope −0.1. Allow enough padding to avoid clipping. The combined pixel limit includes both original and enhanced images.
+
+**Rotating or correcting perspective.** For a tilted line of text, use `"enhancement": {"rotation_degrees": -12}` to rotate 12 degrees counterclockwise. Positive angles turn clockwise. The canvas expands to keep the whole crop visible. Choose one of `rotation_degrees`, `perspective` or `slope` per request.
+
+If the far end of a sign looks smaller, use four corners to straighten it. First obtain the original crop PNG. Repeat the same crop with its cached `frame_id`, keeping the same box and padding. Use the original **crop's** coordinates, including padding. Measure from its top left, with x increasing rightward and y downward. An image of width 160 and height 60 extends from (0, 0) to (160, 60).
+
+```json
+{
+  "camera": "cam2", "frame_id": "mLZ4Jp8w",
+  "x": 980, "y": 510, "width": 160, "height": 60, "padding": 0,
+  "enhancement": {
+    "perspective": [
+      {"x": 12, "y": 20}, {"x": 144, "y": 5},
+      {"x": 150, "y": 42}, {"x": 14, "y": 50}
+    ],
+    "grayscale": true, "upscale": 4
+  }
+}
+```
+
+Order the corners as you would read the sign, starting at **top left → top right → bottom right → bottom left**. The second PNG shows only the selected quadrilateral mapped to a rectangle. By default each dimension follows the longer of the opposing edges. If you know the object's physical proportions, supply `aspect_ratio` (width divided by height, 0.05–20) inside `enhancement`. This expands the compressed axis. An inaccurate corner or ratio can distort characters, so verify the result against the first PNG.
 
 ### Check a desktop connection
 

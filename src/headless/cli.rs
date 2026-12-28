@@ -8,9 +8,11 @@ use std::{
 use zeroize::Zeroizing;
 
 const HELP: &str = r#"qvrplay-mcp [OPTIONS] [--qvr] HOST[:PORT]/LOGIN|NAME [OPTIONS] ...
-Serve one or more QVR Pro recorders over MCP stdio. Repeat --qvr to add a recorder.
+Serve one or more QVR Pro recorders over MCP stdio (default) or a local socket. Repeat --qvr to add a recorder.
 With no selector, choose a saved session at the terminal.
 
+  --listen               Keep logins open on the local qvrplay-mcp socket
+  --mcp                  Bridge stdio to an existing --listen process (use alone)
   --force-login          Authenticate afresh and create or update sessions
   --temporary            Never change saved sessions or passwords
   --save-only            Provision sessions and exit instead of serving MCP
@@ -24,12 +26,18 @@ Per recorder (place after the corresponding selector):
   --password VALUE       Pass a password in argv (may leak via history/auditing)
   --remember-password    Save a password after login, using the credential store
 
+Run qvrplay-mcp --listen Office once, then configure the agent to start
+qvrplay-mcp --mcp or qvrplay --mcp under the same account. The socket is
+$XDG_RUNTIME_DIR/qvrplay-mcp and is shared with desktop Local MCP access.
+
 Use --force-login with HOST/LOGIN, or supply --host HOST --login LOGIN.
 For unattended use supply a password source or an existing stored credential.
 "#;
 
 #[derive(Default)]
 pub struct Options {
+    pub listen: bool,
+    pub bridge: bool,
     pub temporary: bool,
     pub force: bool,
     pub save_only: bool,
@@ -57,6 +65,10 @@ pub fn parse() -> Result<Options> {
     }
     unsafe { scrub_password_args() };
     let mut opts = Options::default();
+    if args.len() == 1 && args[0] == "--mcp" {
+        opts.bridge = true;
+        return Ok(opts);
+    }
     let mut input = Input::default();
     let mut iter = args.drain(..);
     while let Some(raw) = iter.next() {
@@ -73,6 +85,7 @@ pub fn parse() -> Result<Options> {
                 println!("{HELP}");
                 std::process::exit(0)
             }
+            "--listen" => opts.listen = true,
             "--temporary" => opts.temporary = true,
             "--force-login" => opts.force = true,
             "--save-only" => opts.save_only = true,
@@ -98,6 +111,10 @@ pub fn parse() -> Result<Options> {
         }
     }
     opts.endpoints.push(input);
+    ensure!(
+        !opts.listen || !(opts.list || opts.save_only),
+        "--listen conflicts with --list and --save-only"
+    );
     ensure!(
         !opts.save_only || !opts.temporary,
         "--save-only conflicts with --temporary"

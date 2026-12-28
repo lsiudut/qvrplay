@@ -30,53 +30,9 @@ void scrub_password_args(void) {
 void scrub_password_args(void) {}
 #endif
 
-// No UI, display server, GPU or external ffmpeg process. The only output is
-// one bounded JPEG; no recorder URL ever reaches the FFmpeg demuxer.
-static int jpeg(AVFrame *src, uint8_t *out, int capacity) {
-  if (src->width <= 0 || src->height <= 0 ||
-      (int64_t)src->width * src->height > 16777216)
-    return 0;
-  int longest = FFMAX(1280, FFMAX(src->width, src->height));
-  int n = 0;
-  AVCodecContext *enc =
-      avcodec_alloc_context3(avcodec_find_encoder(AV_CODEC_ID_MJPEG));
-  AVFrame *rgb = av_frame_alloc();
-  AVPacket *pkt = av_packet_alloc();
-  struct SwsContext *scale = NULL;
-  if (!enc || !enc->codec || !rgb || !pkt)
-    goto done;
-  enc->width = rgb->width = FFMAX(2, src->width * 1280 / longest) & ~1;
-  enc->height = rgb->height = FFMAX(2, src->height * 1280 / longest) & ~1;
-  enc->pix_fmt = rgb->format = AV_PIX_FMT_YUV420P;
-  enc->color_range = rgb->color_range = AVCOL_RANGE_JPEG;
-  enc->time_base = (AVRational){1, 1};
-  enc->thread_count = 1;
-  if (avcodec_open2(enc, enc->codec, NULL) < 0 ||
-      av_frame_get_buffer(rgb, 32) < 0)
-    goto done;
-  scale =
-      sws_getContext(src->width, src->height, src->format, rgb->width,
-                     rgb->height, rgb->format, SWS_BILINEAR, NULL, NULL, NULL);
-  if (!scale)
-    goto done;
-  const int *coeff = sws_getCoefficients(SWS_CS_DEFAULT);
-  int full = src->color_range == AVCOL_RANGE_JPEG ||
-             src->format == AV_PIX_FMT_YUVJ420P;
-  sws_setColorspaceDetails(scale, coeff, full, coeff, 1, 0, 1 << 16, 1 << 16);
-  if (sws_scale(scale, (const uint8_t *const *)src->data, src->linesize, 0,
-                src->height, rgb->data, rgb->linesize) != rgb->height)
-    goto done;
-  if (avcodec_send_frame(enc, rgb) < 0 ||
-      avcodec_receive_packet(enc, pkt) < 0 || pkt->size > capacity)
-    goto done;
-  n = pkt->size;
-  memcpy(out, pkt->data, n);
-done:
-  sws_freeContext(scale);
-  avcodec_free_context(&enc);
-  av_frame_free(&rgb);
-  av_packet_free(&pkt);
-  return n;
+#include "../client/scan.h"
+bool agent_scan(AVCodecContext *d, const uint8_t *bytes, int n, int64_t pts, Scan *scan) {
+  return scan_packet(d, bytes, n, pts, scan);
 }
 
 AVCodecContext *agent_decoder(int kind) {
@@ -97,8 +53,7 @@ AVCodecContext *agent_decoder(int kind) {
 }
 void agent_free(AVCodecContext *d) { avcodec_free_context(&d); }
 
-static int decode(AVCodecContext *d, AVPacket *pkt, int64_t at, uint8_t *out,
-                  int capacity) {
+static int decode(AVCodecContext *d, AVPacket *pkt, int64_t at, ImageSink *sink) {
   if (!d || avcodec_send_packet(d, pkt) < 0)
     return -1;
   AVFrame *f = av_frame_alloc();
@@ -107,9 +62,7 @@ static int decode(AVCodecContext *d, AVPacket *pkt, int64_t at, uint8_t *out,
   int n = 0;
   while (avcodec_receive_frame(d, f) == 0) {
     if (f->best_effort_timestamp >= at) {
-      n = jpeg(f, out, capacity);
-      if (!n)
-        n = -1;
+      n = deliver(f, sink, NULL);
       break;
     }
   }
@@ -118,15 +71,15 @@ static int decode(AVCodecContext *d, AVPacket *pkt, int64_t at, uint8_t *out,
 }
 
 int agent_packet(AVCodecContext *d, const uint8_t *data, int size,
-                 int64_t stamp, int64_t at, uint8_t *out, int capacity) {
+                 int64_t stamp, int64_t at, ImageSink *sink) {
   if (!size)
-    return decode(d, NULL, at, out, capacity);
+    return decode(d, NULL, at, sink);
   AVPacket *pkt = av_packet_alloc();
   int n = -1;
   if (pkt && av_new_packet(pkt, size) == 0) {
     memcpy(pkt->data, data, size);
     pkt->pts = stamp;
-    n = decode(d, pkt, at, out, capacity);
+    n = decode(d, pkt, at, sink);
   }
   av_packet_free(&pkt);
   return n;
@@ -146,7 +99,7 @@ static int read_segment(void *opaque, uint8_t *buffer, int length) {
   s->size -= n;
   return n;
 }
-int agent_segment(const uint8_t *data, int size, uint8_t *out, int capacity) {
+int agent_segment(const uint8_t *data, int size, ImageSink *sink) {
   Segment s = {data, size};
   uint8_t *buf = av_malloc(32768);
   if (!buf)
@@ -174,11 +127,11 @@ int agent_segment(const uint8_t *data, int size, uint8_t *out, int capacity) {
       stream = pkt->stream_index;
     }
     if (d && pkt->stream_index == stream)
-      n = decode(d, pkt, INT64_MIN, out, capacity);
+      n = decode(d, pkt, INT64_MIN, sink);
     av_packet_unref(pkt);
   }
   if (!n && d)
-    n = decode(d, NULL, INT64_MIN, out, capacity);
+    n = decode(d, NULL, INT64_MIN, sink);
 done:
   agent_free(d);
   av_packet_free(&pkt);

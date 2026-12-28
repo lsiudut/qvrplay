@@ -4,6 +4,8 @@ import http.server
 import json
 import os
 from pathlib import Path
+import select
+import socket
 import ssl
 import subprocess
 import tempfile
@@ -41,10 +43,13 @@ class FakeQvr(http.server.BaseHTTPRequestHandler):
         self.send(f"<authPassed>1</authPassed><authSid>sid{self.server.logins}</authSid>".encode())
 
     def do_GET(self):
+        self.server.reads += 1
         url = urlparse(self.path)
         q = parse_qs(url.query)
         if q["sid"][0] != f"sid{self.server.logins}":
             return self.send({}, 401)
+        if url.path.endswith("/camera/snapshot/cam1") and hasattr(self.server, "jpeg"):
+            return self.send(self.server.jpeg)
         if url.path.endswith("/camera/list"):
             return self.send({"datas": [{"guid": "cam1", "name": self.server.label}]})
         if url.path.endswith("/logs/logs"):
@@ -59,8 +64,10 @@ class FakeQvr(http.server.BaseHTTPRequestHandler):
                 header[8] = 2
                 header[12:16] = b"q264"
                 header[68:] = len(packet).to_bytes(8, "little")
-                stamp = q["session"][0]
-                return self.send(f"\n0\n\n{stamp}\n{76+len(packet)}\n".encode() + header + packet)
+                start = int(q["session"][0])
+                return self.send(b"\n0\n" + b"".join(
+                    f"\n{start+dt}\n{76+len(packet)}\n".encode() + header + packet
+                    for dt in [-100, 0, 100, 200, 300, 400]))
             return self.send(b"0\n")
         return self.send({}, 403)
 
@@ -106,7 +113,7 @@ with tempfile.TemporaryDirectory() as work:
     for label in ["Home", "Office"]:
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeQvr)
         server.socket = ctx.wrap_socket(server.socket, server_side=True)
-        server.label, server.logins = label, 0
+        server.label, server.logins, server.reads = label, 0, 0
         threading.Thread(target=server.serve_forever, daemon=True).start()
         servers.append(server)
     home, office = [f"127.0.0.1:{s.server_port}/viewer" for s in servers]
@@ -138,6 +145,11 @@ with tempfile.TemporaryDirectory() as work:
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=environment, text=True) as client:
         assert "result" in rpc("initialize")
         assert password.encode() not in Path(f"/proc/{client.pid}/cmdline").read_bytes()
+        guides = {"reading-car-plates":"get_plate_reading_guide",
+                  "image-manipulation":"get_image_manipulation_guide"}
+        for skill, guide_tool in guides.items():
+            assert tool(guide_tool)[0]["text"] == Path("skills", skill, "SKILL.md").read_text()
+        assert "get_image_manipulation_guide" in tool("get_plate_reading_guide")[0]["text"]
         assert data("list_sessions")["sessions"] == ["Home","Office"]
         assert "error" in rpc("tools/call", name="list_cameras", arguments={})
         for label in ("Home", "Office"):
@@ -150,10 +162,121 @@ with tempfile.TemporaryDirectory() as work:
         previous = [s.logins for s in servers]
         assert data("list_events", session="Home", camera="cam2")["entries"] == []
         assert [s.logins for s in servers] == [previous[0]+1,previous[1]]
-        jpg = tool("snapshot", session="Home", camera="cam2", at=int(time.time()*1000)-5000)[1]
-        assert base64.b64decode(jpg["data"]).startswith(b"\xff\xd8")
+        result = tool("snapshot", session="Home", camera="cam2", at=int(time.time()*1000)-5000)
+        metadata, jpg = json.loads(result[0]["text"]), result[1]
+        assert metadata["source_width"] == 480 and metadata["source_height"] == 270
+        before = [s.reads for s in servers]
+        box = dict(padding=0, camera="cam2", frame_id=metadata["frame_id"], x=31, y=27, width=199, height=101)
+        assert rpc("tools/call", name="snapshot_crop", arguments=dict(session="Office", **box))["result"]["isError"]
+        crop = tool("snapshot_crop", session="Home", **box)[1]
+        assert crop["mimeType"] == "image/png"
+        png = base64.b64decode(crop["data"], validate=True)
+        assert int.from_bytes(png[16:20], "big") == 199 and int.from_bytes(png[20:24], "big") == 101
+        corners = [dict(x=x, y=y) for x,y in [(0,0),(199,0),(199,101),(0,101)]]
+        flat = tool("snapshot_crop", session="Home", **box, enhancement=dict(perspective=corners))
+        assert flat[1] == flat[2] == crop
+        assert before == [s.reads for s in servers]
+        best = tool("snapshot_crop", session="Home", **box, selection="sharpest", time_window_ms=400)
+        winner = json.loads(best[0]["text"])
+        assert winner["frames_analyzed"] == 4 and winner["offset_ms"] == 0, winner
+        assert winner["actual_frame_time"] == metadata["requested_ms"]
+        assert winner["sharpness_score"] > 0 and best[1] == crop
+        box["frame_id"] = winner["frame_id"]
+        stacked = tool("snapshot_crop", session="Home", **box, selection="sharpest", time_window_ms=400,
+                       enhancement=dict(stack_frames=5, grayscale=True, auto_contrast=True, upscale=4))
+        info = json.loads(stacked[0]["text"])["enhancement"]
+        assert info["frames_used"] == 4 and len(set(info["source_times_ms"])) == 4, info
+        assert stacked[1] == crop and len(stacked) == 3
+        assert (info["width"], info["height"]) == (796, 404)
+        before = [s.reads for s in servers]
+        servers[0].jpeg = base64.b64decode(jpg["data"])
+        assert servers[0].jpeg.startswith(b"\xff\xd8")
+        live = tool("snapshot_crop", session="Home", camera="cam2", x=1, y=1, width=200, height=200)
+        assert json.loads(live[0]["text"])["live"] and live[1]["mimeType"] == "image/png"
+        assert servers[0].reads == before[0] + 1
         client.stdin.close()
         assert client.wait(timeout=5) == 0
+    runtime = root / "runtime"
+    runtime.mkdir(mode=0o700)
+    env = dict(environment, XDG_RUNTIME_DIR=str(runtime))
+    path = runtime / "qvrplay-mcp"
+    lock = runtime / "qvrplay-mcp.lock"
+    runtime.chmod(0o755)
+    assert b"0700" in run("--listen", home, failure=True, env=env)
+    runtime.chmod(0o700)
+
+    def start_listener(*selectors):
+        proc = subprocess.Popen([app, "--listen", *selectors], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        if select.select([proc.stderr], [], [], 8)[0]:
+            line = proc.stderr.readline()
+            assert b"Read-only MCP listening" in line, line
+            assert path.is_socket() and int(lock.read_text().splitlines()[0]) == proc.pid
+            return proc
+        proc.kill()
+        raise RuntimeError("socket startup timed out")
+
+    daemon = start_listener(home, "Office", "--password-file", str(secret))
+    try:
+        logins = [s.logins for s in servers]
+        assert path.stat().st_mode & 0o777 == 0o600
+        assert b"already in use" in run("--listen", home, failure=True, env=env)
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.settimeout(4)
+            sock.connect(str(path))
+            sock.sendall(b'{"name":"get_status","arguments":{}}\n')
+            assert json.loads(sock.makefile().readline())["structuredContent"]["viewer_pid"] == daemon.pid
+        adapters = [app]
+        desktop = Path("target/debug/qvrplay")
+        if desktop.exists():
+            adapters.append(str(desktop))
+        for adapter in adapters:
+            with subprocess.Popen([adapter, "--mcp"], env=env, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, text=True) as client:
+                assert rpc("initialize")["result"]["serverInfo"]["name"] == "qvrplay-mcp"
+                names = {t["name"] for t in rpc("tools/list")["result"]["tools"]}
+                assert "list_sessions" in names and "show_camera" not in names
+                resources = {r["name"]:r["uri"] for r in rpc("resources/list")["result"]["resources"]}
+                for skill, guide_tool in guides.items():
+                    guide = Path("skills", skill, "SKILL.md").read_text()
+                    assert guide_tool in names and tool(guide_tool)[0]["text"] == guide
+                    assert rpc("resources/read", uri=resources[skill])["result"]["contents"][0]["text"] == guide
+                    prompt = rpc("prompts/get", name=skill)["result"]["messages"][0]
+                    assert prompt["content"]["text"].startswith(guide)
+                assert data("list_sessions")["sessions"] == ["Home","Office"]
+                status = data("get_status")
+                assert status["viewer_pid"] == daemon.pid and not status["viewer_control"]
+                first = data("list_cameras", session="Home")
+                assert first["cameras"][0]["name"] == "Home"
+                args = dict(session="Office", session_id=first["session_id"], camera="cam2")
+                stale = rpc("tools/call", name="snapshot", arguments=args)["result"]
+                assert stale["structuredContent"]["code"] == "SESSION_CHANGED"
+                args["session"] = "Home"
+                assert tool("snapshot", **args)[1]["type"] == "image"
+                client.stdin.close()
+                assert client.wait(timeout=5) == 0
+        assert [s.logins for s in servers] == logins
+        daemon.kill()
+        daemon.wait(timeout=5)
+        daemon = start_listener(home)
+        with subprocess.Popen([app, "--mcp"], env=env, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True) as client:
+            assert "result" in rpc("initialize")
+            assert data("list_cameras")["session_id"] != first["session_id"]
+            status = data("get_status")
+            assert status["camera_count"] == 1
+            servers[0].logins += 1
+            guarded = dict(camera="cam2", session_id=status["session_id"])
+            reply = rpc("tools/call", name="list_events", arguments=guarded)["result"]
+            assert reply["structuredContent"]["code"] == "SESSION_CHANGED"
+            assert data("list_cameras")["session_id"] != status["session_id"]
+            client.stdin.close()
+            assert client.wait(timeout=5) == 0
+    finally:
+        daemon.terminate()
+        daemon.wait(timeout=5)
+    assert not path.exists() and not lock.exists()
+    print("Headless socket, adapter discovery, persistent sessions and crash recovery passed")
     for server in servers:
         server.shutdown()
         server.server_close()
